@@ -2,7 +2,8 @@
 movies_pipeline: builds and updates movies.db (today's trending and now-playing lists,
 the most-voted movies of 1980-2025, and OMDb ratings).
 
-    check_keys -> build_database -> clean_snapshots -> quality_checks -> log_run
+    check_keys -> build_database -> clean_snapshots -> clean_omdb -> clean_movie_genre
+               -> clean_movies -> quality_checks -> log_run
 
 Runs only when triggered (ad hoc). To run it every day instead, change SCHEDULE below,
 e.g. SCHEDULE = "0 9 * * *" runs at 9 AM Chicago time.
@@ -45,9 +46,25 @@ with DAG(
         execution_timeout=timedelta(hours=2),   # the first run takes ~30 min
     )
 
-    clean = BashOperator(
+    # cleaning, in this order: clean_movie_genre needs daily_snapshots_clean
+    clean_snapshots = BashOperator(
         task_id="clean_snapshots",
         bash_command=run_script("clean_snapshots.py"),
+    )
+
+    clean_omdb = BashOperator(
+        task_id="clean_omdb",
+        bash_command=run_script("clean_omdb.py"),
+    )
+
+    clean_movie_genre = BashOperator(
+        task_id="clean_movie_genre",
+        bash_command=run_script("clean_movie_genre.py"),
+    )
+
+    clean_movies = BashOperator(
+        task_id="clean_movies",
+        bash_command=run_script("clean_movies.py"),
     )
 
     quality = BashOperator(
@@ -61,4 +78,4 @@ with DAG(
         trigger_rule=TriggerRule.ALL_DONE,  # log failed runs too
     )
 
-    keys >> build >> clean >> quality >> log
+    keys >> build >> clean_snapshots >> clean_omdb >> clean_movie_genre >> clean_movies >> quality >> log

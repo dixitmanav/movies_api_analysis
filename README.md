@@ -50,7 +50,11 @@ OMDB_API_KEY=your_omdb_key
 
 ### 4. Install the packages
 
+Use Python 3.10, 3.11 or 3.12. The pinned pandas version doesn't install on newer Python. With conda, for example:
+
 ```bash
+conda create -n movies python=3.11
+conda activate movies
 pip install -r requirements.txt jupyter
 ```
 
@@ -77,17 +81,23 @@ Each run does four things:
 3. **Movie details** from TMDb for any movie not saved yet.
 4. **OMDb ratings,** up to 1,000 calls a day (the free limit): today's list movies first, then the rest in random order so gaps are spread across all years. Leftover calls refresh old ratings.
 
-Then run the two cleaning scripts:
+Then run the four cleaning scripts, in this order, and the data checks:
 
 ```bash
 python clean_snapshots.py
+python clean_omdb.py
+python clean_movie_genre.py
 python clean_movies.py
+python quality_checks.py
 ```
 
 - `clean_snapshots.py` rebuilds `daily_snapshots_clean` from `daily_snapshots`.
+- `clean_omdb.py` rebuilds `omdb_ratings_clean` from `omdb_ratings` (grouped age ratings, Oscar yes/no columns, no Rotten Tomatoes).
+- `clean_movie_genre.py` fills in titles and genre names in `movie_genres` and a `genres` text column in `movies`. Unlike the others, it edits the raw tables. It needs `daily_snapshots_clean`, so run it after `clean_snapshots.py`.
 - `clean_movies.py` rebuilds `movies_clean`, the table to use for analysis (see below).
+- `quality_checks.py` prints PASS / FAIL for each data check (see the Airflow section).
 
-Run all three once a day. Each run only looks up movies it hasn't seen before, saves progress as it goes, and doesn't duplicate anything if run twice in one day. `movies.db` is in `.gitignore`, so each user builds their own. For a quick run that skips the history step, use `python build_database.py --skip-history`.
+Run these once a day. Each run only looks up movies it hasn't seen before, saves progress as it goes, and doesn't duplicate anything if run twice in one day. `movies.db` is in `.gitignore`, so each user builds their own. For a quick run that skips the history step, use `python build_database.py --skip-history`.
 
 ### 6. The `movies_clean` table
 
@@ -141,8 +151,10 @@ After about 6 daily runs, every movie has been checked on OMDb. Two things won't
 movies_api_analysis/
 ├── build_database.py    # pulls both APIs into movies.db (today's lists + 1980-2025 history)
 ├── clean_snapshots.py   # builds daily_snapshots_clean from daily_snapshots
+├── clean_omdb.py        # builds omdb_ratings_clean from omdb_ratings
+├── clean_movie_genre.py # fills titles and genre names in the genre tables
 ├── clean_movies.py      # builds movies_clean (one cleaned row per movie) for analysis
-├── quality_checks.py    # data checks, run after build_database.py
+├── quality_checks.py    # data checks, run after the cleaning scripts
 ├── log_run.py           # logs each run to the pipeline_runs table
 ├── eda.ipynb            # exploratory analysis
 ├── airflow/             # Dockerfile, requirements and the DAG
@@ -169,7 +181,7 @@ Airflow runs the same scripts in order, checks the data, and logs every run. The
 
 | DAG | What it does |
 |---|---|
-| `movies_pipeline` | check_keys → build_database → clean_snapshots → quality_checks → log_run |
+| `movies_pipeline` | check_keys → build_database → clean_snapshots → clean_omdb → clean_movie_genre → clean_movies → quality_checks → log_run |
 
 **Setup (once):** install Docker Desktop and make sure your `.env` has your keys (see `.env.example`).
 
@@ -183,7 +195,7 @@ Wait for a run to finish before triggering another, and don't run the scripts by
 
 **What each step does**
 - `check_keys` fails right away if an API key is missing from `.env`.
-- `quality_checks.py` checks the tables exist, nothing is corrupted, IDs link up, ratings are between 0 and 10, today's snapshot exists, and the movie count never drops. Any failure turns the run red.
+- `quality_checks.py` checks the tables exist, nothing is corrupted, IDs link up, ratings are between 0 and 10, today's snapshot exists, each clean table has a row for every raw row (and `movies_clean` one row per movie), and the movie count never drops. Any failure turns the run red.
 - `log_run.py` writes one row per run to the `pipeline_runs` table (start and end time, duration, row counts, what was added, which tasks failed). It runs even when an earlier step fails.
 
 ```sql
