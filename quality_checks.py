@@ -5,7 +5,7 @@ Checks movies.db after the pipeline runs. Prints a pass/fail line for each check
 and exits with an error if any check fails, so the Airflow task (and the DAG run)
 turns red instead of quietly keeping bad data.
 
-Run it from the repo folder, after build_database.py:
+Run it from the repo folder, after build_database.py and the cleaning scripts:
     python quality_checks.py
 """
 
@@ -17,6 +17,13 @@ DB_PATH = "movies.db"
 TODAY = date.today().isoformat()
 
 REQUIRED_TABLES = ["movies", "genres", "movie_genres", "daily_snapshots", "omdb_ratings"]
+
+# built by the cleaning scripts, each from one raw table (clean table -> raw table)
+CLEAN_TABLES = {
+    "daily_snapshots_clean": "daily_snapshots",   # clean_snapshots.py
+    "omdb_ratings_clean": "omdb_ratings",         # clean_omdb.py
+    "movies_clean": "movies",                     # clean_movies.py
+}
 
 
 def run_checks(conn, check_today=True):
@@ -70,7 +77,19 @@ def run_checks(conn, check_today=True):
             ).fetchone()[0]
             check(f"today's {list_type} snapshot exists", n > 0, f"{n} rows for {TODAY}")
 
-    # 7. the movies table never shrinks between runs (compares with the last logged run)
+    # 7. every clean table exists, has one row per raw row, and no duplicate movies
+    for clean, raw in CLEAN_TABLES.items():
+        if clean not in tables:
+            check(f"{clean} exists", False, "run the cleaning scripts first")
+            continue
+        n_clean = conn.execute(f"SELECT COUNT(*) FROM {clean}").fetchone()[0]
+        n_raw = conn.execute(f"SELECT COUNT(*) FROM {raw}").fetchone()[0]
+        check(f"{clean} has a row for every {raw} row", n_clean == n_raw, f"{n_raw} raw -> {n_clean} clean")
+    if "movies_clean" in tables:
+        dupes = conn.execute("SELECT COUNT(*) - COUNT(DISTINCT tmdb_id) FROM movies_clean").fetchone()[0]
+        check("movies_clean has one row per movie", dupes == 0, f"{dupes} duplicates" if dupes else "")
+
+    # 8. the movies table never shrinks between runs (compares with the last logged run)
     if "pipeline_runs" in tables:
         last = conn.execute(
             "SELECT movies_rows FROM pipeline_runs WHERE status = 'success' ORDER BY finished_at DESC LIMIT 1"
