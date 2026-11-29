@@ -46,9 +46,42 @@ OMDB_API_KEY=your_omdb_key
 
 `.env` is listed in `.gitignore`, so your keys never get pushed to GitHub.
 
-### 4. Install the packages
+## Run the pipeline
 
-Use Python 3.10, 3.11 or 3.12. The pinned pandas version doesn't install on newer Python. With conda, for example:
+There are two ways to run it. Both run the same scripts in `src/` and write to the same database, `data/movies.db`.
+
+### Option A: Airflow (default)
+
+Airflow runs every step in order, checks the data, and logs each run. The DAG runs **only when you trigger it**, so nothing calls the APIs unless you press the button.
+
+| DAG | What it does |
+|---|---|
+| `movies_pipeline` | check_keys → build_database → clean_snapshots → clean_movies → quality_checks → log_run |
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and open it.
+2. From the repo folder, start Airflow:
+
+    ```bash
+    docker compose up --build -d   # first time takes a few minutes; -d runs it in the background
+    ```
+
+3. Open http://localhost:8080 (user `admin`, password `admin`), click `movies_pipeline`, and press the ▶ (Trigger) button. Watch the tasks in the **Grid** view; each turns green when it finishes.
+4. When the run is done, stop Airflow:
+
+    ```bash
+    docker compose down
+    ```
+
+Without `-d`, the terminal shows Airflow's logs instead; press Ctrl+C to stop, then run `docker compose down`. Airflow's run history is kept between restarts.
+
+- The first run takes about 30 minutes; later runs take a few minutes (see [How long it takes](#how-long-it-takes-to-fill-the-database)).
+- Wait for a run to finish before triggering another, and don't run the scripts by hand while it's running. SQLite only allows one writer at a time.
+- Inside Docker, dates use Chicago time (set in `docker-compose.yml`), so a late-evening run on the West Coast saves tomorrow's date.
+- To run it every day automatically, set `SCHEDULE = "0 9 * * *"` in `airflow/dags/movies_pipeline.py`.
+
+### Option B: Run the scripts by hand
+
+Use this if you don't want Docker. You need Python 3.10, 3.11 or 3.12 (the pinned pandas version doesn't install on newer Python). With conda, for example:
 
 ```bash
 conda create -n movies python=3.11
@@ -56,13 +89,47 @@ conda activate movies
 pip install -r requirements.txt jupyter
 ```
 
-### 5. Build the database
+Then, from the repo folder, run the same steps the DAG runs, in this order:
 
 ```bash
 python src/build_database.py
+python src/clean_snapshots.py
+python src/clean_movies.py
+python src/quality_checks.py
+python src/log_run.py
 ```
 
-Run every command from the repo folder. The scripts live in `src/`, and the database is saved to `data/movies.db` (SQLite), which starts with five tables:
+For a quick run that skips the history step, use `python src/build_database.py --skip-history`. You also need this setup to open the notebooks or query `data/movies.db` from Python, even if you run the pipeline with Airflow.
+
+## What each step does
+
+**`build_database.py`** pulls both APIs into `data/movies.db`. Each run does four things:
+
+1. **Today's lists:** the top 100 trending and top 100 now-playing movies go into `daily_snapshots`.
+2. **History:** the 125 most-voted movies of each year from 1980 to 2025 (at least 100 votes), about 5,750 movies. The settings (`START_YEAR`, `END_YEAR`, `MOVIES_PER_YEAR`, `MIN_VOTES`) are at the top of the script.
+3. **Movie details** from TMDb for any movie not saved yet.
+4. **OMDb ratings,** up to 1,000 calls a day (the free limit): today's list movies first, then the rest in random order so gaps are spread across all years. Leftover calls refresh old ratings.
+
+**`clean_snapshots.py`** rebuilds `daily_snapshots_clean` from `daily_snapshots` (the daily lists).
+
+**`clean_movies.py`** rebuilds `movies_clean` and `movie_genres_clean` from `movies`, `omdb_ratings` and the genre tables. The cleaning scripts only read the raw tables and rebuild the clean ones, so the same raw data always gives the same clean tables.
+
+**`quality_checks.py`** checks the tables exist, nothing is corrupted, IDs link up, ratings are between 0 and 10, today's snapshot exists, each clean table has a row for every raw row (and `movies_clean` one row per movie), and the movie count never drops. It prints PASS / FAIL for each check; any failure turns the Airflow run red.
+
+**`log_run.py`** writes one row per run to the `pipeline_runs` table: start and end time, duration, row counts, what was added since the last run, and which tasks failed. In Airflow it runs even when an earlier step fails, so failed runs are logged too.
+
+```sql
+SELECT dag_id, status, duration_sec, new_movies, new_snapshots, new_omdb_ratings
+FROM pipeline_runs ORDER BY finished_at DESC;
+```
+
+In Airflow, `check_keys` runs first and fails right away if an API key is missing from `.env`.
+
+Every step is safe to rerun: movies already saved are skipped, progress is saved as it goes, and running twice in one day doesn't duplicate anything. `data/movies.db` is in `.gitignore`, so each user builds their own. If you have a `movies.db` from before the scripts moved into `src/`, move it into `data/` so it keeps being used.
+
+## The database
+
+**Raw tables**, filled by `build_database.py`:
 
 | Table | One row per | What's in it |
 | --- | --- | --- |
@@ -72,36 +139,7 @@ Run every command from the repo folder. The scripts live in `src/`, and the data
 | `daily_snapshots` | movie + list + day | rank, popularity and votes on that day's trending / now-playing list |
 | `omdb_ratings` | movie | IMDb rating and votes, Rotten Tomatoes, Metascore, US box office |
 
-Each run does four things:
-
-1. **Today's lists:** the top 100 trending and top 100 now-playing movies go into `daily_snapshots`.
-2. **History:** the 125 most-voted movies of each year from 1980 to 2025 (at least 100 votes), about 5,750 movies. The settings (`START_YEAR`, `END_YEAR`, `MOVIES_PER_YEAR`, `MIN_VOTES`) are at the top of the script.
-3. **Movie details** from TMDb for any movie not saved yet.
-4. **OMDb ratings,** up to 1,000 calls a day (the free limit): today's list movies first, then the rest in random order so gaps are spread across all years. Leftover calls refresh old ratings.
-
-Then run the two cleaning scripts, the data checks and the run log:
-
-```bash
-python src/clean_snapshots.py
-python src/clean_movies.py
-python src/quality_checks.py
-python src/log_run.py
-```
-
-- `clean_snapshots.py` rebuilds `daily_snapshots_clean` from `daily_snapshots` (the daily lists).
-- `clean_movies.py` rebuilds `movies_clean` and `movie_genres_clean` from `movies`, `omdb_ratings` and the genre tables (see below).
-- `quality_checks.py` prints PASS / FAIL for each data check (see the Airflow section).
-- `log_run.py` adds one row to the `pipeline_runs` table: row counts and what was added since the last logged run.
-
-The cleaning scripts only read the raw tables and rebuild the clean ones, so the same raw data always gives the same clean tables.
-
-Run these once a day. Each run only looks up movies it hasn't seen before, saves progress as it goes, and doesn't duplicate anything if run twice in one day. `data/movies.db` is in `.gitignore`, so each user builds their own. If you have a `movies.db` from before the scripts moved into `src/`, move it into `data/` so it keeps being used. For a quick run that skips the history step, use `python src/build_database.py --skip-history`.
-
-To run all of these in order with one click instead, use Airflow (see [Run the pipeline with Airflow](#run-the-pipeline-with-airflow)).
-
-### 6. The clean tables
-
-Use these for analysis instead of the raw tables:
+**Clean tables.** Use these for analysis instead of the raw tables:
 
 | Table | One row per | Use it for |
 | --- | --- | --- |
@@ -150,7 +188,7 @@ GROUP BY g.genre_name, m.decade;
 - Outliers are real films and are kept. Chart budget, revenue and `roi` on log scales and use medians, since a few films (e.g. a $15,000 film earning $194M) are extreme.
 - Money is in nominal US dollars (not adjusted for inflation). Our data was collected starting Nov 22, 2026.
 
-### 7. How long it takes to fill the database
+## How long it takes to fill the database
 
 With one TMDb key and one OMDb key:
 
@@ -160,36 +198,6 @@ With one TMDb key and one OMDb key:
 | Days 2–6 | Today's lists, a quick check for new movies, ~1,000 more OMDb ratings | ~2–5 min |
 
 After about 6 daily runs, every movie has been checked on OMDb. Two things won't match our database exactly: trending and now-playing lists can only be pulled for the day you run the script, so your snapshots start on your first run, and counts drift a little because TMDb votes and IMDb ratings keep changing.
-
-## Run the pipeline with Airflow
-
-Airflow runs the same scripts in order, checks the data, and logs every run. The DAG runs **only when you trigger it**, so nothing calls the APIs unless you click the button. You can still run the scripts by hand like before.
-
-| DAG | What it does |
-|---|---|
-| `movies_pipeline` | check_keys → build_database → clean_snapshots → clean_movies → quality_checks → log_run |
-
-**Setup (once):** install Docker Desktop and make sure your `.env` has your keys (see `.env.example`).
-
-```bash
-docker compose up --build -d   # first time takes a few minutes; -d runs it in the background
-```
-
-Open http://localhost:8080 (user `admin`, password `admin`), click `movies_pipeline`, and press the ▶ (Trigger) button. Watch the tasks in the **Grid** view. Stop Airflow with `docker compose down`. (Without `-d`, the terminal shows Airflow's logs instead; press Ctrl+C to stop, then run `docker compose down`.)
-
-Inside Docker, dates use Chicago time (set in `docker-compose.yml`), so a late-evening run on the West Coast saves tomorrow's date. Wait for a run to finish before triggering another, and don't run the scripts by hand while it's running. SQLite only allows one writer at a time. The first run takes about 30 minutes (see step 7).
-
-**What each step does**
-- `check_keys` fails right away if an API key is missing from `.env`.
-- `quality_checks.py` checks the tables exist, nothing is corrupted, IDs link up, ratings are between 0 and 10, today's snapshot exists, each clean table has a row for every raw row (and `movies_clean` one row per movie), and the movie count never drops. Any failure turns the run red.
-- `log_run.py` writes one row per run to the `pipeline_runs` table (start and end time, duration, row counts, what was added, which tasks failed). It runs even when an earlier step fails.
-
-```sql
-SELECT dag_id, status, duration_sec, new_movies, new_snapshots, new_omdb_ratings
-FROM pipeline_runs ORDER BY finished_at DESC;
-```
-
-To run the daily pull automatically, set `SCHEDULE = "0 9 * * *"` in `airflow/dags/movies_pipeline.py`.
 
 ## Known issues
 
@@ -212,8 +220,8 @@ movies_api_analysis/
 │   ├── Dockerfile           # Airflow 2.9.3 image with our packages
 │   └── requirements.txt     # pinned packages for the Airflow image
 ├── eda.ipynb                # exploratory analysis
-├── docker-compose.yml       # runs Airflow (see Run the pipeline with Airflow)
-├── requirements.txt         # pinned packages for running the scripts yourself
+├── docker-compose.yml       # runs Airflow (Option A)
+├── requirements.txt         # pinned packages for running the scripts yourself (Option B)
 ├── .env.example             # template for your API keys
 ├── .env                     # your real keys (not committed)
 ├── .gitignore
