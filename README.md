@@ -81,45 +81,63 @@ Each run does four things:
 3. **Movie details** from TMDb for any movie not saved yet.
 4. **OMDb ratings,** up to 1,000 calls a day (the free limit): today's list movies first, then the rest in random order so gaps are spread across all years. Leftover calls refresh old ratings.
 
-Then run the four cleaning scripts, in this order, and the data checks:
+Then run the two cleaning scripts and the data checks:
 
 ```bash
 python clean_snapshots.py
-python clean_omdb.py
-python clean_movie_genre.py
 python clean_movies.py
 python quality_checks.py
 ```
 
-- `clean_snapshots.py` rebuilds `daily_snapshots_clean` from `daily_snapshots`.
-- `clean_omdb.py` rebuilds `omdb_ratings_clean` from `omdb_ratings` (grouped age ratings, Oscar yes/no columns, no Rotten Tomatoes).
-- `clean_movie_genre.py` fills in titles and genre names in `movie_genres` and a `genres` text column in `movies`. Unlike the others, it edits the raw tables. It needs `daily_snapshots_clean`, so run it after `clean_snapshots.py`.
-- `clean_movies.py` rebuilds `movies_clean`, the table to use for analysis (see below).
+- `clean_snapshots.py` rebuilds `daily_snapshots_clean` from `daily_snapshots` (the daily lists).
+- `clean_movies.py` rebuilds `movies_clean` and `movie_genres_clean` from `movies`, `omdb_ratings` and the genre tables (see below).
 - `quality_checks.py` prints PASS / FAIL for each data check (see the Airflow section).
+
+The cleaning scripts only read the raw tables and rebuild the clean ones, so the same raw data always gives the same clean tables.
 
 Run these once a day. Each run only looks up movies it hasn't seen before, saves progress as it goes, and doesn't duplicate anything if run twice in one day. `movies.db` is in `.gitignore`, so each user builds their own. For a quick run that skips the history step, use `python build_database.py --skip-history`.
 
-### 6. The `movies_clean` table
+### 6. The clean tables
 
-One row per movie (about 6,000), combining `movies`, `omdb_ratings` and genres, with invalid values removed and extra columns for analysis. The raw tables are not changed.
+Use these for analysis instead of the raw tables:
+
+| Table | One row per | Use it for |
+| --- | --- | --- |
+| `movies_clean` | movie (about 6,000) | anything about movies: ratings, money, trends over the years |
+| `movie_genres_clean` | movie + genre (a movie with 3 genres has 3 rows) | genre analysis; join to `movies_clean` on `tmdb_id` |
+| `daily_snapshots_clean` | movie + list + day | what's trending or in theaters right now |
+
+**`movies_clean`** combines `movies`, `omdb_ratings` and genres, with invalid values removed and extra columns for analysis:
 
 | Column | What it is |
 | --- | --- |
 | `year`, `decade` | from the release date |
 | `genres` | all of a movie's genres in one text column, e.g. `Drama, Crime` |
-| `rating_group` | MPAA rating grouped into G, PG, PG-13, R, NC-17, Not Rated, TV, Other, Unknown (same groups as `omdb_ratings_clean`) |
+| `rating_group` | MPAA rating grouped into G, PG, PG-13, R, NC-17, Not Rated, TV, Other, Unknown |
 | `roi` | worldwide revenue / budget (2.0 = earned twice its budget) |
 | `us_share` | US box office / worldwide revenue (blank when the revenue figure is US-only) |
 | `oscar_wins`, `award_wins`, `award_nominations` | counts from OMDb's awards text (no awards listed = 0) |
+| `oscar_nominated` | 1 if the awards text mentions an Oscar (won or nominated) |
 | `in_history` | 1 if released 1980-2025: the even 125-movies-per-year sample. Use this for analysis over time. |
 | `is_short` | 1 if under 40 minutes (short films, not features) |
 | `revenue_is_us_only` | 1 if the "worldwide" revenue is really the US total (US box office is at least 99% of it). Common before 2000. |
 | `on_daily_lists` | 1 if the movie appeared on a trending or now-playing list |
+| `was_trending` | 1 if the movie appeared on a trending list |
 
 The flags are stored as 1 / 0 (SQLite has no True / False). For most analysis, start from:
 
 ```sql
 SELECT * FROM movies_clean WHERE in_history = 1 AND is_short = 0;
+```
+
+**`movie_genres_clean`** has `tmdb_id`, `title`, `genre_id` and `genre_name`. For example, movies per genre over the years:
+
+```sql
+SELECT g.genre_name, m.decade, COUNT(*) AS movies
+FROM movie_genres_clean g
+JOIN movies_clean m ON g.tmdb_id = m.tmdb_id
+WHERE m.in_history = 1 AND m.is_short = 0
+GROUP BY g.genre_name, m.decade;
 ```
 
 **Cleaning decisions** (details in the `clean_movies.py` docstring):
@@ -151,9 +169,7 @@ After about 6 daily runs, every movie has been checked on OMDb. Two things won't
 movies_api_analysis/
 ├── build_database.py    # pulls both APIs into movies.db (today's lists + 1980-2025 history)
 ├── clean_snapshots.py   # builds daily_snapshots_clean from daily_snapshots
-├── clean_omdb.py        # builds omdb_ratings_clean from omdb_ratings
-├── clean_movie_genre.py # fills titles and genre names in the genre tables
-├── clean_movies.py      # builds movies_clean (one cleaned row per movie) for analysis
+├── clean_movies.py      # builds movies_clean and movie_genres_clean for analysis
 ├── quality_checks.py    # data checks, run after the cleaning scripts
 ├── log_run.py           # logs each run to the pipeline_runs table
 ├── eda.ipynb            # exploratory analysis
@@ -181,7 +197,7 @@ Airflow runs the same scripts in order, checks the data, and logs every run. The
 
 | DAG | What it does |
 |---|---|
-| `movies_pipeline` | check_keys → build_database → clean_snapshots → clean_omdb → clean_movie_genre → clean_movies → quality_checks → log_run |
+| `movies_pipeline` | check_keys → build_database → clean_snapshots → clean_movies → quality_checks → log_run |
 
 **Setup (once):** install Docker Desktop and make sure your `.env` has your keys (see `.env.example`).
 

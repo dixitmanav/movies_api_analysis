@@ -21,8 +21,8 @@ REQUIRED_TABLES = ["movies", "genres", "movie_genres", "daily_snapshots", "omdb_
 # built by the cleaning scripts, each from one raw table (clean table -> raw table)
 CLEAN_TABLES = {
     "daily_snapshots_clean": "daily_snapshots",   # clean_snapshots.py
-    "omdb_ratings_clean": "omdb_ratings",         # clean_omdb.py
     "movies_clean": "movies",                     # clean_movies.py
+    "movie_genres_clean": "movie_genres",         # clean_movies.py
 }
 
 
@@ -77,7 +77,7 @@ def run_checks(conn, check_today=True):
             ).fetchone()[0]
             check(f"today's {list_type} snapshot exists", n > 0, f"{n} rows for {TODAY}")
 
-    # 7. every clean table exists, has one row per raw row, and no duplicate movies
+    # 7. every clean table exists, has one row per raw row, and no duplicates
     for clean, raw in CLEAN_TABLES.items():
         if clean not in tables:
             check(f"{clean} exists", False, "run the cleaning scripts first")
@@ -88,6 +88,12 @@ def run_checks(conn, check_today=True):
     if "movies_clean" in tables:
         dupes = conn.execute("SELECT COUNT(*) - COUNT(DISTINCT tmdb_id) FROM movies_clean").fetchone()[0]
         check("movies_clean has one row per movie", dupes == 0, f"{dupes} duplicates" if dupes else "")
+    if "movie_genres_clean" in tables:
+        dupes = conn.execute(
+            """SELECT COUNT(*) - (SELECT COUNT(*) FROM (SELECT DISTINCT tmdb_id, genre_id FROM movie_genres_clean))
+               FROM movie_genres_clean"""
+        ).fetchone()[0]
+        check("movie_genres_clean has one row per movie + genre", dupes == 0, f"{dupes} duplicates" if dupes else "")
 
     # 8. the movies table never shrinks between runs (compares with the last logged run)
     if "pipeline_runs" in tables:
