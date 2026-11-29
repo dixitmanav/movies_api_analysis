@@ -1,14 +1,20 @@
 """
 clean_movies.py
 
-Builds a cleaned, analysis-ready table called movies_clean (one row per movie) from
-movies, omdb_ratings and the genre tables. The raw tables are not changed.
+Builds two cleaned, analysis-ready tables from movies, omdb_ratings and the genre tables:
+
+    movies_clean        one row per movie: details, ratings, money, flags and derived columns
+    movie_genres_clean  one row per movie + genre (a movie with 3 genres has 3 rows),
+                        for genre analysis; join to movies_clean on tmdb_id
+
+The raw tables are not changed. (The daily trending / now-playing lists are cleaned
+separately by clean_snapshots.py, since they have one row per movie per list per day.)
 
 Run it from the repo folder, after build_database.py:
     python build_database.py
     python clean_movies.py
 
-Safe to rerun: movies_clean is rebuilt from scratch every time.
+Safe to rerun: both tables are rebuilt from scratch every time.
 
 Cleaning decisions (from the data quality pass, Week 7 steps):
 
@@ -17,6 +23,7 @@ Cleaning decisions (from the data quality pass, Week 7 steps):
     - Missing ratings and money stay blank (no imputation). They're missing for
       less-known and non-English films, so filling them in would invent data.
     - A blank awards field means OMDb lists no awards, so award counts are 0.
+    - movie_genres_clean only keeps links to a movie and genre that exist.
 
   Validity / accuracy (invalid values become blank)
     - budget under $1,000: placeholders like $6 or $150 (real micro-budgets start ~$6,000)
@@ -27,14 +34,15 @@ Cleaning decisions (from the data quality pass, Week 7 steps):
     - US box office more than 1.1x worldwide revenue is impossible, so revenue becomes blank.
     - revenue_is_us_only flags films whose "worldwide" revenue is really the US total
       (US box office is at least 99% of it). Common before 2000. us_share is left blank for them.
-    - MPAA ratings are grouped the same way as omdb_ratings_clean (clean_omdb.py):
-      G, PG, PG-13, R, NC-17, Not Rated (incl. Unrated), TV (TV-MA, TV-14, ...),
+    - MPAA ratings are grouped into G, PG, PG-13, R, NC-17, Not Rated (incl. Unrated), TV (TV-MA, TV-14, ...),
       Other (rare ones like X, Passed, 16+) and Unknown (no rating).
 
   Flags (rows are kept; the EDA filters on them)
     - in_history: released 1980-2025, the even 125-movies-per-year sample.
       Leaves out 2026 releases and older films that only appeared on the daily lists.
     - is_short: runtime under 40 minutes (the Academy / AFI line for a feature film).
+    - was_trending: appeared on a daily trending list (on_daily_lists also counts now-playing).
+    - oscar_nominated: OMDb's awards text mentions an Oscar (won or nominated).
 
   Outliers are real films (micro-budget hits, notorious flops) and are kept.
   Chart budget, revenue and roi on log scales and use medians instead of means.
@@ -46,7 +54,8 @@ import numpy as np
 import pandas as pd
 
 DB_PATH = "movies.db"
-TABLE = "movies_clean"
+MOVIES_TABLE = "movies_clean"
+GENRES_TABLE = "movie_genres_clean"
 
 MIN_MONEY_USD = 1_000          # budgets / revenues below this are placeholders
 MIN_REVENUE_SHARE = 0.001      # revenue below 0.1% of budget = box office not tracked
@@ -67,9 +76,19 @@ SELECT
     (SELECT GROUP_CONCAT(g.name, ', ')
        FROM movie_genres mg JOIN genres g ON mg.genre_id = g.genre_id
       WHERE mg.tmdb_id = m.tmdb_id) AS genres,
-    m.tmdb_id IN (SELECT tmdb_id FROM daily_snapshots) AS on_daily_lists
+    m.tmdb_id IN (SELECT tmdb_id FROM daily_snapshots) AS on_daily_lists,
+    m.tmdb_id IN (SELECT tmdb_id FROM daily_snapshots WHERE list_type = 'trending') AS was_trending
 FROM movies m
 LEFT JOIN omdb_ratings o ON m.imdb_id = o.imdb_id
+"""
+
+# inner joins keep only links where both the movie and the genre exist
+GENRES_QUERY = """
+SELECT mg.tmdb_id, m.title, mg.genre_id, g.name AS genre_name
+FROM movie_genres mg
+JOIN movies m ON mg.tmdb_id = m.tmdb_id
+JOIN genres g ON mg.genre_id = g.genre_id
+ORDER BY mg.tmdb_id, g.name
 """
 
 
@@ -108,6 +127,7 @@ def add_flags(df):
     df["is_short"] = (df["runtime_min"] < MIN_FEATURE_MINUTES).fillna(False)
     df["revenue_is_us_only"] = (df["box_office_usd"] >= US_ONLY_SHARE * df["revenue_usd"]).fillna(False)
     df["on_daily_lists"] = df["on_daily_lists"].astype(bool)
+    df["was_trending"] = df["was_trending"].astype(bool)
 
 
 def add_derived_columns(df):
@@ -122,37 +142,46 @@ def add_derived_columns(df):
          df["rated"].str.startswith("TV-", na=False)],
         ["Unknown", df["rated"], "Not Rated", "TV"],
         default="Other",
-    )   # same groups as omdb_ratings_clean
+    )
 
     # OMDb awards text, e.g. "Won 2 Oscars. 126 wins & 375 nominations total". Blank = no awards.
     awards = df["awards"].fillna("")
     df["oscar_wins"] = awards.str.extract(r"Won (\d+) Oscars?", expand=False).fillna(0).astype(int)
     df["award_wins"] = awards.str.extract(r"(\d+) wins?\b", expand=False).fillna(0).astype(int)
     df["award_nominations"] = awards.str.extract(r"(\d+) nominations?\b", expand=False).fillna(0).astype(int)
+    df["oscar_nominated"] = awards.str.contains("Oscar", case=False)   # won or nominated
 
 
-def write_table(df, conn):
-    """Replace movies_clean with the cleaned rows (dates stored as YYYY-MM-DD text)."""
+def load_movie_genres(conn):
+    """One row per movie + genre, with the movie title and genre name."""
+    return pd.read_sql_query(GENRES_QUERY, conn)
+
+
+def write_tables(df, genres, conn):
+    """Replace both clean tables (dates stored as YYYY-MM-DD text)."""
     columns = [
         "tmdb_id", "imdb_id", "title", "release_date", "year", "decade", "runtime_min",
         "original_language", "genres", "rating_group", "rated",
         "budget_usd", "revenue_usd", "box_office_usd", "roi", "us_share",
         "imdb_rating", "imdb_votes", "metascore",
-        "oscar_wins", "award_wins", "award_nominations", "awards",
-        "in_history", "is_short", "revenue_is_us_only", "on_daily_lists",
+        "oscar_wins", "oscar_nominated", "award_wins", "award_nominations", "awards",
+        "in_history", "is_short", "revenue_is_us_only", "on_daily_lists", "was_trending",
     ]
     out = df[columns].copy()
     out["release_date"] = out["release_date"].dt.strftime("%Y-%m-%d")
-    out.to_sql(TABLE, conn, if_exists="replace", index=False)
+    out.to_sql(MOVIES_TABLE, conn, if_exists="replace", index=False)
+    genres.to_sql(GENRES_TABLE, conn, if_exists="replace", index=False)
+    conn.commit()
 
 
-def print_summary(df, changes):
-    print(f"{TABLE}: {len(df)} movies")
+def print_summary(df, genres, changes):
+    print(f"{MOVIES_TABLE}: {len(df)} movies")
+    print(f"{GENRES_TABLE}: {len(genres)} movie + genre rows ({genres['genre_name'].nunique()} genres)")
     print("\nValues set to blank:")
     for rule, n in changes.items():
         print(f"  {rule:<42}{n:>6}")
     print("\nFlags:")
-    for flag in ["in_history", "is_short", "revenue_is_us_only", "on_daily_lists"]:
+    for flag in ["in_history", "is_short", "revenue_is_us_only", "on_daily_lists", "was_trending", "oscar_nominated"]:
         print(f"  {flag:<42}{int(df[flag].sum()):>6}")
     sample = df[df["in_history"] & ~df["is_short"]]
     print(f"\nMain EDA sample (in_history, not short): {len(sample)} movies")
@@ -168,8 +197,9 @@ def main():
         changes = blank_invalid_money(df)
         add_flags(df)
         add_derived_columns(df)
-        write_table(df, conn)
-        print_summary(df, changes)
+        genres = load_movie_genres(conn)
+        write_tables(df, genres, conn)
+        print_summary(df, genres, changes)
     finally:
         conn.close()
 
