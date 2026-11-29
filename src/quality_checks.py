@@ -5,15 +5,16 @@ Checks movies.db after the pipeline runs. Prints a pass/fail line for each check
 and exits with an error if any check fails, so the Airflow task (and the DAG run)
 turns red instead of quietly keeping bad data.
 
-Run it from the repo folder, after build_database.py and the cleaning scripts:
-    python quality_checks.py
+Run it from the repo folder (it finds data/movies.db on its own), after build_database.py and the cleaning scripts:
+    python src/quality_checks.py
 """
 
+from pathlib import Path
 import sqlite3
 import sys
 from datetime import date
 
-DB_PATH = "movies.db"
+DB_PATH = Path(__file__).resolve().parent.parent / "data" / "movies.db"   # repo/data/movies.db
 TODAY = date.today().isoformat()
 
 REQUIRED_TABLES = ["movies", "genres", "movie_genres", "daily_snapshots", "omdb_ratings"]

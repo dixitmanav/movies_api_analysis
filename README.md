@@ -2,16 +2,14 @@
 
 MLDS 400 (Topics in Data Engineering) final project, Northwestern University, Fall 2026.
 
-A pipeline that pulls trending and now-playing movies from **TMDb** every day, adds critic and audience ratings from **OMDb**, and stores the history in a database so we can find out what makes a movie trend.
-
-> Current status: `build_database.py` loads both APIs into a SQLite database: today's trending and now-playing lists plus about 5,750 well-known movies from 1980–2025. Airflow runs it, checks the data and logs every run.
+A pipeline that pulls movies from **TMDb** (today's trending and now-playing lists, plus the most-voted movies of every year since 1980), adds critic and audience ratings from **OMDb**, cleans and checks the data, and stores it in a SQLite database. An Airflow DAG runs every step in order and logs each run.
 
 ## Data sources
 
 | API | What we use it for | Limits |
 | --- | --- | --- |
 | [TMDb](https://www.themoviedb.org/) | Trending and now-playing movies, the most-voted movies of each year (1980–2025), movie details (genres, budget, revenue, popularity, IMDb ID) | Free for non-commercial use |
-| [OMDb](https://www.omdbapi.com/) | IMDb, Rotten Tomatoes and Metacritic ratings | Free key, 1,000 requests a day |
+| [OMDb](https://www.omdbapi.com/) | IMDb and Metacritic ratings, US box office, MPAA rating, awards (Rotten Tomatoes is no longer returned, see Known issues) | Free key, 1,000 requests a day |
 
 The two join on the IMDb ID.
 
@@ -61,10 +59,10 @@ pip install -r requirements.txt jupyter
 ### 5. Build the database
 
 ```bash
-python build_database.py
+python src/build_database.py
 ```
 
-This creates `movies.db` (SQLite) in the repo folder with five tables:
+Run every command from the repo folder. The scripts live in `src/`, and the database is saved to `data/movies.db` (SQLite), which starts with five tables:
 
 | Table | One row per | What's in it |
 | --- | --- | --- |
@@ -81,21 +79,25 @@ Each run does four things:
 3. **Movie details** from TMDb for any movie not saved yet.
 4. **OMDb ratings,** up to 1,000 calls a day (the free limit): today's list movies first, then the rest in random order so gaps are spread across all years. Leftover calls refresh old ratings.
 
-Then run the two cleaning scripts and the data checks:
+Then run the two cleaning scripts, the data checks and the run log:
 
 ```bash
-python clean_snapshots.py
-python clean_movies.py
-python quality_checks.py
+python src/clean_snapshots.py
+python src/clean_movies.py
+python src/quality_checks.py
+python src/log_run.py
 ```
 
 - `clean_snapshots.py` rebuilds `daily_snapshots_clean` from `daily_snapshots` (the daily lists).
 - `clean_movies.py` rebuilds `movies_clean` and `movie_genres_clean` from `movies`, `omdb_ratings` and the genre tables (see below).
 - `quality_checks.py` prints PASS / FAIL for each data check (see the Airflow section).
+- `log_run.py` adds one row to the `pipeline_runs` table: row counts and what was added since the last logged run.
 
 The cleaning scripts only read the raw tables and rebuild the clean ones, so the same raw data always gives the same clean tables.
 
-Run these once a day. Each run only looks up movies it hasn't seen before, saves progress as it goes, and doesn't duplicate anything if run twice in one day. `movies.db` is in `.gitignore`, so each user builds their own. For a quick run that skips the history step, use `python build_database.py --skip-history`.
+Run these once a day. Each run only looks up movies it hasn't seen before, saves progress as it goes, and doesn't duplicate anything if run twice in one day. `data/movies.db` is in `.gitignore`, so each user builds their own. If you have a `movies.db` from before the scripts moved into `src/`, move it into `data/` so it keeps being used. For a quick run that skips the history step, use `python src/build_database.py --skip-history`.
+
+To run all of these in order with one click instead, use Airflow (see [Run the pipeline with Airflow](#run-the-pipeline-with-airflow)).
 
 ### 6. The clean tables
 
@@ -146,7 +148,7 @@ GROUP BY g.genre_name, m.decade;
 - Missing ratings and money are left blank, not filled in. They're mostly missing for less-known and non-English films, so filling them in would invent data.
 - Rotten Tomatoes is dropped (99% blank, see Known issues). Use Metascore for critic scores.
 - Outliers are real films and are kept. Chart budget, revenue and `roi` on log scales and use medians, since a few films (e.g. a $15,000 film earning $194M) are extreme.
-- Money is in nominal US dollars (not adjusted for inflation). Data was collected Nov 22-27, 2026.
+- Money is in nominal US dollars (not adjusted for inflation). Our data was collected starting Nov 22, 2026.
 
 ### 7. How long it takes to fill the database
 
@@ -155,41 +157,9 @@ With one TMDb key and one OMDb key:
 | Run | What happens | Time |
 | --- | --- | --- |
 | Day 1 | Saves today's lists and all ~5,900 movies from TMDb (no daily limit), then rates ~1,000 on OMDb | ~30 min |
-| Days 2–6 | Today's lists, a quick check for new movies, ~1,000 more OMDb ratings | ~5 min |
+| Days 2–6 | Today's lists, a quick check for new movies, ~1,000 more OMDb ratings | ~2–5 min |
 
 After about 6 daily runs, every movie has been checked on OMDb. Two things won't match our database exactly: trending and now-playing lists can only be pulled for the day you run the script, so your snapshots start on your first run, and counts drift a little because TMDb votes and IMDb ratings keep changing.
-
-## Known issues
-
-- **Rotten Tomatoes scores:** since 2026-11-23, OMDb no longer returns Rotten Tomatoes scores, even for well-known movies (confirmed on two keys on 2026-11-23 and 2026-11-24, including one that returned them on 2026-11-22; `tomatoes=true` returns `N/A` too). IMDb and Metacritic still come through. Movies looked up earlier keep their scores. For critic vs. audience comparisons, use Metascore vs. IMDb rating.
-
-## Repo layout
-
-```
-movies_api_analysis/
-├── build_database.py    # pulls both APIs into movies.db (today's lists + 1980-2025 history)
-├── clean_snapshots.py   # builds daily_snapshots_clean from daily_snapshots
-├── clean_movies.py      # builds movies_clean and movie_genres_clean for analysis
-├── quality_checks.py    # data checks, run after the cleaning scripts
-├── log_run.py           # logs each run to the pipeline_runs table
-├── eda.ipynb            # exploratory analysis
-├── airflow/             # Dockerfile, requirements and the DAG
-├── docker-compose.yml   # runs Airflow (see below)
-├── requirements.txt     # pinned Python packages
-├── .env.example         # template for your API keys
-├── .env                 # your real keys (not committed)
-├── movies.db            # created by build_database.py (not committed)
-├── .gitignore
-└── README.md
-```
-
-## Team
-
-- Manav Dixit
-- Shivani Kedila
-- Ayush Tharval
-- Mehwish Ahmed
-- Reeja Kurian
 
 ## Run the pipeline with Airflow
 
@@ -202,12 +172,12 @@ Airflow runs the same scripts in order, checks the data, and logs every run. The
 **Setup (once):** install Docker Desktop and make sure your `.env` has your keys (see `.env.example`).
 
 ```bash
-docker compose up --build      # first time takes a few minutes
+docker compose up --build -d   # first time takes a few minutes; -d runs it in the background
 ```
 
-Open http://localhost:8080 (user `admin`, password `admin`), click `movies_pipeline`, and press the ▶ (Trigger) button. Stop Airflow with `docker compose down`.
+Open http://localhost:8080 (user `admin`, password `admin`), click `movies_pipeline`, and press the ▶ (Trigger) button. Watch the tasks in the **Grid** view. Stop Airflow with `docker compose down`. (Without `-d`, the terminal shows Airflow's logs instead; press Ctrl+C to stop, then run `docker compose down`.)
 
-Wait for a run to finish before triggering another, and don't run the scripts by hand while it's running. SQLite only allows one writer at a time. The first run takes about 30 minutes (see step 7).
+Inside Docker, dates use Chicago time (set in `docker-compose.yml`), so a late-evening run on the West Coast saves tomorrow's date. Wait for a run to finish before triggering another, and don't run the scripts by hand while it's running. SQLite only allows one writer at a time. The first run takes about 30 minutes (see step 7).
 
 **What each step does**
 - `check_keys` fails right away if an API key is missing from `.env`.
@@ -220,3 +190,40 @@ FROM pipeline_runs ORDER BY finished_at DESC;
 ```
 
 To run the daily pull automatically, set `SCHEDULE = "0 9 * * *"` in `airflow/dags/movies_pipeline.py`.
+
+## Known issues
+
+- **Rotten Tomatoes scores:** since 2026-11-23, OMDb no longer returns Rotten Tomatoes scores, even for well-known movies (confirmed on two keys on 2026-11-23 and 2026-11-24, including one that returned them on 2026-11-22; `tomatoes=true` returns `N/A` too). IMDb and Metacritic still come through. Movies looked up earlier keep their scores. For critic vs. audience comparisons, use Metascore vs. IMDb rating.
+
+## Repo layout
+
+```
+movies_api_analysis/
+├── src/                     # the pipeline scripts, in the order they run
+│   ├── build_database.py    # pulls both APIs into data/movies.db (today's lists + 1980-2025 history)
+│   ├── clean_snapshots.py   # builds daily_snapshots_clean from daily_snapshots
+│   ├── clean_movies.py      # builds movies_clean and movie_genres_clean for analysis
+│   ├── quality_checks.py    # data checks, run after the cleaning scripts
+│   └── log_run.py           # logs each run to the pipeline_runs table
+├── data/
+│   └── movies.db            # the SQLite database, created by build_database.py (not committed)
+├── airflow/
+│   ├── dags/                # the movies_pipeline DAG and its helper functions
+│   ├── Dockerfile           # Airflow 2.9.3 image with our packages
+│   └── requirements.txt     # pinned packages for the Airflow image
+├── eda.ipynb                # exploratory analysis
+├── docker-compose.yml       # runs Airflow (see Run the pipeline with Airflow)
+├── requirements.txt         # pinned packages for running the scripts yourself
+├── .env.example             # template for your API keys
+├── .env                     # your real keys (not committed)
+├── .gitignore
+└── README.md
+```
+
+## Team
+
+- Manav Dixit
+- Shivani Kedila
+- Ayush Tharval
+- Mehwish Ahmed
+- Reeja Kurian

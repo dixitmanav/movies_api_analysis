@@ -7,9 +7,9 @@ Builds and updates movies.db (SQLite) from TMDb and OMDb. Each run:
   3. TMDb: details (IMDb ID, budget, revenue, runtime, genres) for movies not saved yet
   4. OMDb: IMDb rating/votes, Metascore, box office, up to 1,000 calls a day
 
-Run it from the repo folder, once a day:
-    python build_database.py
-    python build_database.py --skip-history    # only today's lists + OMDb (faster)
+Run it from the repo folder (it finds data/movies.db on its own), once a day:
+    python src/build_database.py
+    python src/build_database.py --skip-history    # only today's lists + OMDb (faster)
 
 With one TMDb key and one OMDb key, the first run takes about 30 minutes and saves
 all ~5,900 movies; OMDb then rates about 1,000 movies per daily run, so it takes
@@ -25,6 +25,7 @@ Safe to run every day (or several times a day):
   - running twice on the same day does not create duplicates
 """
 
+from pathlib import Path
 import os
 import sqlite3
 import sys
@@ -37,11 +38,11 @@ from dotenv import load_dotenv
 
 # ---------------------------------------------------------------- settings
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")   # repo/.env
 TMDB_API_KEY = os.getenv("TMDB_API_KEY")
 OMDB_API_KEY = os.getenv("OMDB_API_KEY")
 
-DB_PATH = "movies.db"
+DB_PATH = Path(__file__).resolve().parent.parent / "data" / "movies.db"   # repo/data/movies.db
 TMDB_URL = "https://api.themoviedb.org/3"
 OMDB_URL = "https://www.omdbapi.com/"
 TODAY = date.today().isoformat()
@@ -440,6 +441,7 @@ def main(skip_history=False):
     if not TMDB_API_KEY or not OMDB_API_KEY:
         raise SystemExit("Missing API keys. Copy .env.example to .env and paste in both keys.")
 
+    DB_PATH.parent.mkdir(exist_ok=True)   # make data/ if it isn't there
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute("PRAGMA foreign_keys = ON;")
