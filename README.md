@@ -101,6 +101,15 @@ python src/log_run.py
 
 For a quick run that skips the history step, use `python src/build_database.py --skip-history`. You also need this setup to open the notebooks or query `data/movies.db` from Python, even if you run the pipeline with Airflow.
 
+## Running the dashboard
+
+After the pipeline has built `data/movies.db`, run from the repo folder:
+
+```bash
+pip install -r requirements.txt
+streamlit run src/app.py
+```
+
 ## What each step does
 
 **`build_database.py`** pulls both APIs into `data/movies.db`. Each run does four things:
@@ -212,7 +221,10 @@ movies_api_analysis/
 │   ├── clean_snapshots.py   # builds daily_snapshots_clean from daily_snapshots
 │   ├── clean_movies.py      # builds movies_clean and movie_genres_clean for analysis
 │   ├── quality_checks.py    # data checks, run after the cleaning scripts
-│   └── log_run.py           # logs each run to the pipeline_runs table
+│   ├── log_run.py           # logs each run to the pipeline_runs table
+│   ├── plot_critics_audiences.py   # charts: critics vs. audiences, Oscars by genre, Oscar revenue
+│   ├── plot_box_office.py   # charts: budget vs. box office, what predicts it, ROI, US share, release months
+│   └── app.py               # Streamlit dashboard presenting the findings, one slide per topic
 ├── data/
 │   └── movies.db            # the SQLite database, created by build_database.py (not committed)
 ├── airflow/
