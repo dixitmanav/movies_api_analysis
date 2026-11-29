@@ -59,10 +59,10 @@ pip install -r requirements.txt jupyter
 ### 5. Build the database
 
 ```bash
-python build_database.py
+python src/build_database.py
 ```
 
-This creates `movies.db` (SQLite) in the repo folder with five tables:
+Run every command from the repo folder. The scripts live in `src/`, and the database is saved to `data/movies.db` (SQLite), which starts with five tables:
 
 | Table | One row per | What's in it |
 | --- | --- | --- |
@@ -82,10 +82,10 @@ Each run does four things:
 Then run the two cleaning scripts, the data checks and the run log:
 
 ```bash
-python clean_snapshots.py
-python clean_movies.py
-python quality_checks.py
-python log_run.py
+python src/clean_snapshots.py
+python src/clean_movies.py
+python src/quality_checks.py
+python src/log_run.py
 ```
 
 - `clean_snapshots.py` rebuilds `daily_snapshots_clean` from `daily_snapshots` (the daily lists).
@@ -95,7 +95,7 @@ python log_run.py
 
 The cleaning scripts only read the raw tables and rebuild the clean ones, so the same raw data always gives the same clean tables.
 
-Run these once a day. Each run only looks up movies it hasn't seen before, saves progress as it goes, and doesn't duplicate anything if run twice in one day. `movies.db` is in `.gitignore`, so each user builds their own. For a quick run that skips the history step, use `python build_database.py --skip-history`.
+Run these once a day. Each run only looks up movies it hasn't seen before, saves progress as it goes, and doesn't duplicate anything if run twice in one day. `data/movies.db` is in `.gitignore`, so each user builds their own. If you have a `movies.db` from before the scripts moved into `src/`, move it into `data/` so it keeps being used. For a quick run that skips the history step, use `python src/build_database.py --skip-history`.
 
 To run all of these in order with one click instead, use Airflow (see [Run the pipeline with Airflow](#run-the-pipeline-with-airflow)).
 
@@ -199,18 +199,23 @@ To run the daily pull automatically, set `SCHEDULE = "0 9 * * *"` in `airflow/da
 
 ```
 movies_api_analysis/
-├── build_database.py    # pulls both APIs into movies.db (today's lists + 1980-2025 history)
-├── clean_snapshots.py   # builds daily_snapshots_clean from daily_snapshots
-├── clean_movies.py      # builds movies_clean and movie_genres_clean for analysis
-├── quality_checks.py    # data checks, run after the cleaning scripts
-├── log_run.py           # logs each run to the pipeline_runs table in movies.db
-├── eda.ipynb            # exploratory analysis
-├── airflow/             # Dockerfile, requirements and the DAG
-├── docker-compose.yml   # runs Airflow (see below)
-├── requirements.txt     # pinned Python packages
-├── .env.example         # template for your API keys
-├── .env                 # your real keys (not committed)
-├── movies.db            # created by build_database.py (not committed)
+├── src/                     # the pipeline scripts, in the order they run
+│   ├── build_database.py    # pulls both APIs into data/movies.db (today's lists + 1980-2025 history)
+│   ├── clean_snapshots.py   # builds daily_snapshots_clean from daily_snapshots
+│   ├── clean_movies.py      # builds movies_clean and movie_genres_clean for analysis
+│   ├── quality_checks.py    # data checks, run after the cleaning scripts
+│   └── log_run.py           # logs each run to the pipeline_runs table
+├── data/
+│   └── movies.db            # the SQLite database, created by build_database.py (not committed)
+├── airflow/
+│   ├── dags/                # the movies_pipeline DAG and its helper functions
+│   ├── Dockerfile           # Airflow 2.9.3 image with our packages
+│   └── requirements.txt     # pinned packages for the Airflow image
+├── eda.ipynb                # exploratory analysis
+├── docker-compose.yml       # runs Airflow (see Run the pipeline with Airflow)
+├── requirements.txt         # pinned packages for running the scripts yourself
+├── .env.example             # template for your API keys
+├── .env                     # your real keys (not committed)
 ├── .gitignore
 └── README.md
 ```

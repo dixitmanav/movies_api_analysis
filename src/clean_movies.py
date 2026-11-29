@@ -10,9 +10,9 @@ Builds two cleaned, analysis-ready tables from movies, omdb_ratings and the genr
 The raw tables are not changed. (The daily trending / now-playing lists are cleaned
 separately by clean_snapshots.py, since they have one row per movie per list per day.)
 
-Run it from the repo folder, after build_database.py:
-    python build_database.py
-    python clean_movies.py
+Run it from the repo folder (it finds data/movies.db on its own), after build_database.py:
+    python src/build_database.py
+    python src/clean_movies.py
 
 Safe to rerun: both tables are rebuilt from scratch every time.
 
@@ -48,12 +48,13 @@ Cleaning decisions (from the data quality pass, Week 7 steps):
   Chart budget, revenue and roi on log scales and use medians instead of means.
 """
 
+from pathlib import Path
 import sqlite3
 
 import numpy as np
 import pandas as pd
 
-DB_PATH = "movies.db"
+DB_PATH = Path(__file__).resolve().parent.parent / "data" / "movies.db"   # repo/data/movies.db
 MOVIES_TABLE = "movies_clean"
 GENRES_TABLE = "movie_genres_clean"
 

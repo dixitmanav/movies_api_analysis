@@ -7,13 +7,14 @@ and finished, whether it worked, and how many rows each table has afterwards
 pipeline from start to finish over time.
 
 The Airflow DAGs call log_run() as their last task. You can also run it by hand:
-    python log_run.py
+    python src/log_run.py
 """
 
+from pathlib import Path
 import sqlite3
 from datetime import datetime, timezone
 
-DB_PATH = "movies.db"
+DB_PATH = Path(__file__).resolve().parent.parent / "data" / "movies.db"   # repo/data/movies.db
 
 PIPELINE_RUNS = """
 CREATE TABLE IF NOT EXISTS pipeline_runs (

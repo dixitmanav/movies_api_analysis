@@ -5,14 +5,15 @@ Makes a clean version of daily_snapshots called daily_snapshots_clean.
 The raw daily_snapshots table is not changed.
 
 Run it after build_database.py:
-    python build_database.py
-    python clean_snapshots.py
+    python src/build_database.py
+    python src/clean_snapshots.py
 """
 
+from pathlib import Path
 import sqlite3
 import pandas as pd
 
-DB_PATH = "movies.db"
+DB_PATH = Path(__file__).resolve().parent.parent / "data" / "movies.db"   # repo/data/movies.db
 
 # ratings from fewer votes than this are not reliable
 LOW_VOTES = 10

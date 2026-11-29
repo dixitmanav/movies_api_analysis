@@ -2,7 +2,7 @@
 Shared pieces for the movie DAGs (this file has no DAG of its own).
 
 The repo folder is mounted into the Airflow container at PROJECT_DIR, so the tasks
-run our existing scripts there and movies.db stays in the repo folder.
+run our scripts in src/ and movies.db stays in the repo's data/ folder.
 """
 
 import os
@@ -11,12 +11,13 @@ import sys
 from airflow.exceptions import AirflowException
 
 PROJECT_DIR = os.getenv("MOVIES_PROJECT_DIR", "/opt/airflow/project")
-DB_PATH = os.path.join(PROJECT_DIR, "movies.db")
+SRC_DIR = os.path.join(PROJECT_DIR, "src")
+DB_PATH = os.path.join(PROJECT_DIR, "data", "movies.db")
 
 
 def run_script(script, *args):
-    """Shell command for a BashOperator: run one of our scripts from the repo folder."""
-    return f"cd {PROJECT_DIR} && python {script} {' '.join(args)}".strip()
+    """Shell command for a BashOperator: run one of our scripts in src/ from the repo folder."""
+    return f"cd {PROJECT_DIR} && python src/{script} {' '.join(args)}".strip()
 
 
 def check_keys():
@@ -47,8 +48,8 @@ def finish_run(**context):
         if ti.task_id != context["task"].task_id and ti.state in ("failed", "upstream_failed")
     ]
 
-    sys.path.insert(0, PROJECT_DIR)
-    from log_run import log_run   # our script in the repo folder
+    sys.path.insert(0, SRC_DIR)
+    from log_run import log_run   # our script in src/
 
     row = log_run(
         run_id=dag_run.run_id,
