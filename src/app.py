@@ -1,5 +1,5 @@
 """
-Movie Trends: an interactive class presentation of our EDA findings.
+Movies Over the Years: an interactive class presentation of our EDA findings.
 
 Run from the repo folder, after the pipeline has built and cleaned data/movies.db:
     pip install -r requirements.txt
@@ -8,7 +8,6 @@ Run from the repo folder, after the pipeline has built and cleaned data/movies.d
 Each "reel" is one slide: a headline finding, an interactive chart, and a takeaway.
 Use the sidebar or the Prev / Next buttons to move through the talk. Turn on
 "Presenter notes" in the sidebar to see talking points under each slide.
-The analysis behind every slide is in movie_trends_eda.ipynb.
 
 Adding a plot script and its slide
 ----------------------------------
@@ -19,7 +18,7 @@ Adding a plot script and its slide
    plot_critics_audiences.py is the example to follow.
 3. Add one import line under the "plot scripts" marker below.
 4. Write a slide function under the "slides" marker, using header(), show() and
-   takeaway(), with data from eda_frames(). critics_awards() is the example.
+   takeaway(), with data from load_data(). critics_awards() is the example.
 5. Add one entry to SLIDES (the "slide order" marker) where your slide should appear in
    the talk. Don't renumber anything: reel numbers update themselves.
 6. Run streamlit run src/app.py and click through every slide.
@@ -27,24 +26,25 @@ Adding a plot script and its slide
 """
 
 import sqlite3
+import textwrap
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
 
 import sys
 sys.path.append(str(Path(__file__).resolve().parent))        # src/ holds the loader and chart modules
-from load_clean_data import load_movies, load_movie_genres   # noqa: E402
+from load_clean_data import load_movies, load_movie_genres, load_snapshots   # noqa: E402
 
 # ---- plot scripts: one import line per script
-import plot_critics_audiences as pca                         # noqa: E402  (S1-S3, S8)
-import plot_box_office as pbo                                # noqa: E402  (Money slide)
-import plot_genres_content as pgc                            # noqa: E402  (S4-S7)
+import plot_overview as pov                                  # noqa: E402  (The data, How films changed, Look up)
+import plot_genres_content as pgc                            # noqa: E402  (Genres & content)
+import plot_critics_audiences as pca                         # noqa: E402  (Critics & awards)
+import plot_box_office as pbo                                # noqa: E402  (Box office)
+import plot_trending as ptr                                  # noqa: E402  (What's trending right now)
 
-st.set_page_config(page_title="What Makes a Movie Trend?", page_icon="🎬", layout="wide")
+st.set_page_config(page_title="Movies Over the Years", page_icon="🎬", layout="wide")
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "movies.db"   # repo/data/movies.db
 
@@ -53,6 +53,7 @@ GOLD = "#E8B931"
 RED = "#C1121F"
 CREAM = "#F4EBD0"
 DIM = "rgba(244,235,208,0.22)"
+INK = "#140708"                                              # near-black, for text on gold
 
 st.markdown(f"""
 <style>
@@ -133,9 +134,23 @@ px.defaults.template = "plotly_dark"
 px.defaults.color_discrete_sequence = [GOLD, RED, CREAM]
 
 
+def wrap_subtitle(fig, width=110):
+    """Splits a long subtitle (the <sup> part of the title) over several lines so it isn't cut off.
+    Returns the number of subtitle lines."""
+    title = fig.layout.title.text or ""
+    if "<sup>" not in title:
+        return 0
+    head, _, rest = title.partition("<sup>")
+    sub, _, tail = rest.partition("</sup>")
+    lines = [line for part in sub.split("<br>") for line in (textwrap.wrap(part, width) or [""])]
+    fig.layout.title.text = f"{head}<sup>{'<br>'.join(lines)}</sup>{tail}"
+    return len(lines)
+
+
 def style(fig, height=None):
     """Dark, transparent chart background with marquee-gold titles."""
     top, bottom = fig.layout.margin.t or 0, fig.layout.margin.b or 0   # room a chart made for buttons / slider
+    sub_lines = wrap_subtitle(fig)
     fig.update_layout(
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(20,7,8,0.6)",
         font=dict(family="Inter, sans-serif", color=CREAM),
@@ -145,12 +160,12 @@ def style(fig, height=None):
     if height:
         fig.update_layout(height=height)
     if "<br>" in (fig.layout.title.text or ""):               # title + subtitle needs more room above the chart
-        top = max(top, 100)
+        top = max(top, 100 + 20 * max(sub_lines - 1, 0))
     fig.update_layout(margin=dict(t=max(60, top), b=max(10, bottom)))
     for s in fig.layout.sliders:                              # slider labels readable on the dark background
         s.font.color = CREAM
         s.currentvalue.font.color = CREAM
-    grid =dict(gridcolor="rgba(244,235,208,0.12)", zerolinecolor="rgba(244,235,208,0.25)",
+    grid = dict(gridcolor="rgba(244,235,208,0.12)", zerolinecolor="rgba(244,235,208,0.25)",
                 title_font=dict(color=CREAM), tickfont=dict(color=CREAM))
     fig.update_xaxes(**grid)
     fig.update_yaxes(**grid)
@@ -158,26 +173,40 @@ def style(fig, height=None):
 
 
 # Fixed colors in plot scripts drawn for a white background -> theme colors (keys lower case)
-DARK_SWAP = {"#636efa": GOLD, "black": CREAM, "#b0b7c3": DIM, "#ef553b": RED,
-             "#1f77b4": GOLD}                              # plot_genres_content MAIN_COLOR
+DARK_SWAP = {
+    "#636efa": GOLD, "black": CREAM, "#b0b7c3": DIM, "#ef553b": RED,   # plot_box_office, plot_overview, plot_trending
+    "#555": CREAM,                                                       # plot_trending: "all films" diamonds
+    "rgba(99,110,250,0.18)": "rgba(232,185,49,0.18)",                    # plot_overview: middle-50% band
+    "#1f77b4": GOLD,                                                     # plot_genres_content MAIN_COLOR
+}
 
 
 def dark_colors(fig):
     """Recolors a white-background chart for the dark theme: swaps DARK_SWAP colors on traces
-    and labels, makes white label boxes dark, and uses dark hover boxes."""
+    and labels, puts dark text on gold bars, makes white label boxes dark, and uses dark hover boxes."""
     def swap(c):
-        return DARK_SWAP.get(c.lower(), c) if isinstance(c, str) else c
+        if isinstance(c, str):
+            return DARK_SWAP.get(c.lower().replace(" ", ""), c)
+        if isinstance(c, (list, tuple)):
+            return [swap(x) for x in c]
+        return c
 
     fig.update_layout(template="plotly_dark")
     for t in fig.data:
         if "marker" in t:
             t.marker.color = swap(t.marker.color)
+            if t.marker.color is None and t.type in ("scatter", "bar"):
+                t.marker.color = GOLD                             # no color set: the template's default blue
         if "line" in t:
             t.line.color = swap(t.line.color)
+        if "fillcolor" in t:
+            t.fillcolor = swap(t.fillcolor)
+        if "textfont" in t and isinstance(t.textfont.color, str) and t.textfont.color.lower() == "white":
+            t.textfont.color = INK                                # white labels inside bars -> dark on gold
     for a in fig.layout.annotations:
         a.font.color = swap(a.font.color)
         if a.bgcolor == "white":
-            a.bgcolor = "#140708"
+            a.bgcolor = INK
     return fig
 
 
@@ -207,19 +236,11 @@ def card(title, body):
     return f'<div class="card"><h4>{title}</h4>{body}</div>'
 
 
-def money(x):
-    if pd.isna(x):
-        return "n/a"
-    return f"${x/1e9:,.2f}B" if x >= 1e9 else f"${x/1e6:,.1f}M"
-
-
 # ---------------------------------------------------------------- data
 @st.cache_data
-def run_query(sql, params=()):
-    conn = sqlite3.connect(DB_PATH)
-    df = pd.read_sql_query(sql, conn, params=params)
-    conn.close()
-    return df
+def run_query(sql):
+    with sqlite3.connect(DB_PATH) as conn:
+        return pd.read_sql_query(sql, conn)
 
 
 if not DB_PATH.exists():
@@ -236,44 +257,78 @@ if not needed <= have:
 
 @st.cache_data
 def load_data():
-    movies = run_query("SELECT * FROM movies_clean")
-    movies["genre_list"] = movies["genres"].fillna("").str.split(", ")
-    movies["label"] = movies["title"] + " (" + movies["year"].fillna(0).astype(int).astype(str).replace("0", "?") + ")"
-    genres = run_query("SELECT * FROM movie_genres_clean")
-    snaps = run_query("SELECT * FROM daily_snapshots_clean")
-    snaps["age_days"] = (pd.to_datetime(snaps["snapshot_date"]) - pd.to_datetime(snaps["release_date"])).dt.days
-    snaps["age_group"] = pd.cut(snaps["age_days"], [-100_000, -1, 30, 90, 365, 100_000],
-                                labels=["Not out yet", "< 1 month", "1–3 months", "3–12 months", "1 year +"])
-    return movies, genres, snaps
+    """history: the 1980-2025 history sample (one row per film); genres: the same films, one row per genre;
+    all_movies: every film in the database (trending films are mostly new releases outside the sample);
+    snapshots: the daily trending / now-playing lists."""
+    return (load_movies(), load_movie_genres(),
+            load_movies(history_only=False, include_shorts=True), load_snapshots())
 
 
-movies, genres, snaps = load_data()
-hist = movies[(movies["in_history"] == 1) & (movies["is_short"] == 0)].copy()      # the even 1980-2025 sample
-trending_movies = movies[movies["was_trending"] == 1]
-trend = snaps[snaps["list_type"] == "trending"]
+history, genres, all_movies, snapshots = load_data()
 ALL_GENRES = sorted(genres["genre_name"].unique())
+TRENDING = ptr.trending_summary(snapshots, all_movies)       # latest list: date, films, unreleased...
+TODAY = f"{TRENDING['date']:%B %d, %Y}"
+FIRST, LAST = int(history["year"].min()), int(history["year"].max())   # the history sample's years
+SPAN = f"{FIRST}–{LAST}"
 
-SNAP_DAYS = sorted(snaps["snapshot_date"].unique())
+
+@st.cache_data
+def load_facts():
+    """Every number quoted in the takeaways, recomputed from the database on each run."""
+    h, g, _, _ = load_data()
+    return (pbo.box_office_facts(h), pgc.genres_content_facts(h, g), pca.critics_facts(h, g),
+            {m: pov.decade_medians(h, m) for m in pov.MEASURES})
+
+
+BO, GC, CR, DECADES = load_facts()
+
+
+def pct(x):
+    return f"{x:.0%}"
+
+
+def month_name(abbr):
+    return pd.to_datetime(abbr, format="%b").strftime("%B")
+
+
+def first_last(decades):
+    """(first decade, value, last decade, value) from {decade: value}."""
+    k0, k1 = min(decades), max(decades)
+    return k0, decades[k0], k1, decades[k1]
+
+
+def change_headline():
+    """'Longer, and rated about the same', from the runtime and IMDb medians by decade."""
+    _, r0, _, r1 = first_last(DECADES["Runtime (minutes)"])
+    length = "Longer" if r1 - r0 >= 3 else "Shorter" if r1 - r0 <= -3 else "About as long"
+    imdb = DECADES["IMDb rating"]
+    _, i0, _, i1 = first_last(imdb)
+    if max(imdb.values()) - min(imdb.values()) <= 0.3:
+        rated = "rated about the same"
+    else:
+        rated = "rated higher" if i1 > i0 else "rated lower"
+    return f"{length}, and {rated}"
 
 
 # ================================================================ slides
 # ---- slides: one function per slide (see critics_awards() for one built on a plot script)
 def opening():
-    header("MLDS 400 · Topics in Data Engineering · Final project", "What makes a movie trend?",
-           "We pulled 45 years of popular movies and a week of TMDb's daily trending lists into one pipeline. "
-           "Here's what the data says.")
+    header("MLDS 400 · Topics in Data Engineering · Final project", "Movies over the years",
+           f"The most popular films of {SPAN}, plus today's TMDb trending list, pulled from two APIs into one "
+           "pipeline. Here's what the data says.")
     c = st.columns(4)
-    c[0].metric("Movies in the database", f"{len(movies):,}")
-    c[1].metric("Years of history", f"{int(hist['year'].min())}–{int(hist['year'].max())}")
-    c[2].metric("Daily snapshots", len(SNAP_DAYS))
-    c[3].metric("Movies that trended", f"{len(trending_movies):,}")
+    c[0].metric("Years covered", SPAN)
+    c[1].metric("Films analyzed", f"{len(history):,}", help="The 125 most-voted TMDb films of each year, features only")
+    c[2].metric("APIs (TMDb + OMDb)", 2)
+    c[3].metric(f"Trending today ({TRENDING['date']:%b %d})", TRENDING["films"], help=f"TMDb's trending list, {TODAY}")
     st.write("")
     a, b, d = st.columns(3)
-    a.markdown(card("The question", "<p>What puts a movie on TMDb's trending list, and how do today's trending "
-                    "movies compare with the most popular films of the last 45 years?</p>"), unsafe_allow_html=True)
-    b.markdown(card("The data", "<p><b>TMDb</b>: trending &amp; now-playing lists, 125 most-voted films per year "
-                    "(1980–2025), budgets, revenue, genres.<br><b>OMDb</b>: IMDb ratings, Metascore, awards.</p>"),
-               unsafe_allow_html=True)
+    a.markdown(card("The questions", "<ul><li>How have popular films changed since 1980?</li>"
+                    "<li>Do critics and audiences agree?</li><li>What drives box office?</li>"
+                    "<li>What's trending right now, and how does it compare?</li></ul>"), unsafe_allow_html=True)
+    b.markdown(card("The data", f"<p><b>TMDb</b>: 125 most-voted films per year ({SPAN}), budgets, worldwide box "
+                    "office, genres, and today's trending &amp; now-playing lists.<br><b>OMDb</b>: IMDb ratings, "
+                    "Metascore, US box office, awards.</p>"), unsafe_allow_html=True)
     d.markdown(card("The pipeline", "<p>Airflow DAG: check keys → build database → clean snapshots → "
                     "clean movies → quality checks → log run. Everything lands in SQLite.</p>"),
                unsafe_allow_html=True)
@@ -281,442 +336,368 @@ def opening():
 
 def the_data():
     header("The data", "Two datasets, one database",
-           "An even history sample for long-term trends, and daily lists for what's hot right now. "
+           "An even history sample for long-term trends, and TMDb's daily lists for what's hot right now. "
            "They barely overlap.")
     c = st.columns(4)
-    c[0].metric("History sample (1980–2025)", f"{len(hist):,}", help="125 most-voted TMDb movies per year, features only")
-    c[1].metric("Movies on daily lists", f"{int(movies['on_daily_lists'].sum()):,}")
-    c[2].metric("In both", int(((movies["on_daily_lists"] == 1) & (movies["in_history"] == 1)).sum()))
-    c[3].metric("Have Metascore", f"{hist['metascore'].notna().mean():.0%}",
+    c[0].metric(f"History sample ({SPAN})", f"{len(history):,}", help="125 most-voted TMDb movies per year, features only")
+    c[1].metric("Movies on the daily lists", f"{int(all_movies['on_daily_lists'].sum()):,}")
+    c[2].metric("In both", int((all_movies["on_daily_lists"] & all_movies["in_history"]).sum()))
+    c[3].metric("Have Metascore", f"{history['metascore'].notna().mean():.0%}",
                 help="Share of the history sample with a critic score")
 
-    pop = st.radio("Show completeness for", ["History sample", "Trending movies"], horizontal=True)
-    df = hist if pop == "History sample" else trending_movies
-    fields = {"Runtime": "runtime_min", "IMDb rating": "imdb_rating", "MPAA rating": "rated",
-              "Metascore": "metascore", "Revenue": "revenue_usd", "Budget": "budget_usd",
-              "ROI": "roi"}
-    comp = pd.DataFrame({"field": list(fields), "pct": [df[c].notna().mean() * 100 for c in fields.values()]})
-    comp = comp.sort_values("pct")
-    comp["color"] = np.where(comp["pct"] < 50, "Under half", "Half or more")
-    fig = px.bar(comp, x="pct", y="field", orientation="h", color="color", text=comp["pct"].round(0).astype(int).astype(str) + "%",
-                 color_discrete_map={"Under half": RED, "Half or more": GOLD},
-                 title=f"How complete is each field? ({pop.lower()}, n = {len(df):,})",
-                 labels={"pct": "% of movies with a value", "field": "", "color": ""})
-    fig.update_xaxes(range=[0, 105])
-    show(fig, 420)
-    takeaway(f"Every critic comparison uses <b>Metascore</b> ({hist['metascore'].notna().mean():.0%} of the history sample). "
-             "Trending movies are mostly 2026 releases, too new for ratings or box office, so we study them "
-             "with TMDb's own fields: rank, popularity, release date and genre.")
-
-
-def over_time():
-    header("45 years of popular movies", "Longer, pricier, and rated exactly the same",
-           "Median per release year, history sample. Pick a measure and a genre.")
-    metrics = {
-        "Runtime (minutes)": ("runtime_min", "median"),
-        "Budget ($M, nominal)": ("budget_usd", "median"),
-        "Worldwide revenue ($M, nominal)": ("revenue_usd", "median"),
-        "ROI (revenue / budget)": ("roi", "median"),
-        "IMDb rating": ("imdb_rating", "median"),
-        "Metascore": ("metascore", "median"),
-        "% not in English": ("original_language", "non_en"),
-        "% with US-only 'worldwide' revenue": ("revenue_is_us_only", "share"),
-    }
-    notes = {
-        "Runtime (minutes)": "Median runtime grew about <b>10 minutes</b> since the 1980s.",
-        "Budget ($M, nominal)": "Median budgets roughly <b>quadrupled</b> from the 1980s to the 2020s (not inflation-adjusted).",
-        "Worldwide revenue ($M, nominal)": "Revenue climbed for 30 years, then <b>collapsed in 2020</b> and has only partly recovered. "
-                                          "Pre-2000 revenue is often US-only, so early years are understated.",
-        "ROI (revenue / budget)": "The typical popular film earns about <b>2–3× its budget</b>, in every era.",
-        "IMDb rating": "Audiences rate new popular movies <b>no better or worse</b> than old ones.",
-        "Metascore": "Critics' scores are <b>flat too</b>, just noisier.",
-        "% not in English": "Non-English hits fell from the 1980s to the 2010s, and are <b>rising again</b> in the 2020s.",
-        "% with US-only 'worldwide' revenue": "A <b>data-quality</b> finding: before 2000, TMDb's 'worldwide' revenue is often "
-                                             "just the US total. We flag these and leave them out of money comparisons.",
-    }
-    a, b, c = st.columns([2, 2, 1])
-    pick = a.selectbox("Measure", list(metrics))
-    genre = b.selectbox("Genre", ["All genres"] + ALL_GENRES)
-    band = c.toggle("Show middle 50%", value=False, help="Shade the 25th–75th percentile range")
-
-    df = hist if genre == "All genres" else hist[hist["genre_list"].apply(lambda g: genre in g)]
-    col, kind = metrics[pick]
-    if kind == "median":
-        scale = 1e6 if col in ("budget_usd", "revenue_usd") else 1
-        g = df.groupby("year")[col]
-        yearly = pd.DataFrame({"mid": g.median(), "lo": g.quantile(0.25), "hi": g.quantile(0.75)}) / scale
+    pop = st.radio("Show completeness for", ["History sample", "Trending today"], horizontal=True)
+    if pop == "History sample":
+        films, label = history, f"History sample, {SPAN}"
     else:
-        vals = (df[col] != "en") if kind == "non_en" else (df[col] == 1)
-        yearly = pd.DataFrame({"mid": vals.groupby(df["year"]).mean() * 100})
-        band = False
-
-    fig = go.Figure()
-    if band:
-        fig.add_trace(go.Scatter(x=yearly.index, y=yearly["hi"], line=dict(width=0), showlegend=False, hoverinfo="skip"))
-        fig.add_trace(go.Scatter(x=yearly.index, y=yearly["lo"], fill="tonexty", fillcolor="rgba(232,185,49,0.18)",
-                                 line=dict(width=0), name="Middle 50%", hoverinfo="skip"))
-    fig.add_trace(go.Scatter(x=yearly.index, y=yearly["mid"], mode="lines+markers", name="Median" if kind == "median" else "Share",
-                             line=dict(color=GOLD, width=3), marker=dict(size=5)))
-    if col in ("budget_usd", "revenue_usd", "roi"):
-        fig.add_vrect(x0=2019.5, x1=2021.5, fillcolor=RED, opacity=0.18, line_width=0,
-                      annotation_text="COVID", annotation_position="top left", annotation_font_color=CREAM)
-    fig.update_layout(title=f"{pick} · {genre.lower()} (n = {len(df):,})", xaxis_title="Release year",
-                      yaxis_title=pick, showlegend=band)
-    show(fig, 440)
-
-    if kind == "median":
-        dec = df.groupby("decade")[col].median() / (1e6 if col in ("budget_usd", "revenue_usd") else 1)
-        cols = st.columns(len(dec))
-        for (d, v), cc in zip(dec.items(), cols):
-            cc.metric(f"{int(d)}s", f"{v:,.1f}")
-    takeaway(notes[pick])
+        today_ids = ptr.latest_trending(snapshots, all_movies)["tmdb_id"]
+        films, label = all_movies[all_movies["tmdb_id"].isin(today_ids)], f"Trending films, {TODAY}"
+    show(pov.plot_field_completeness(films, label), dark=True, key="data_completeness")
+    show(pov.plot_us_only_box_office(history), dark=True, key="data_us_only")
+    before, after = pov.us_only_share(history)
+    takeaway(f"Every critic comparison uses <b>Metascore</b> ({history['metascore'].notna().mean():.0%} of the history "
+             "sample). Trending films are mostly brand-new, too new for ratings or box office, so the trending slide "
+             f"uses TMDb's own fields. And TMDb's <b>'worldwide' box office is just the US total for {pct(before)} of "
+             f"films before 2000</b> (vs. {pct(after)} from 2000 on), so our worldwide box office charts start in 2000.")
 
 
-@st.cache_data
-def eda_frames():
-    """The loader's default sample (1980-2025 feature films), cached for the chart functions."""
-    return load_movies(), load_movie_genres()
+def how_films_changed():
+    header(f"Popular movies, {SPAN}", change_headline(),
+           "Median per release year, history sample. Pick a measure and a genre. "
+           "Budgets and box office over time are on the Box office slide.")
+    a, b, c = st.columns([2, 2, 1])
+    pick = a.selectbox("Measure", list(pov.MEASURES))
+    genre = b.selectbox("Genre", ["All genres"] + ALL_GENRES)
+    band = c.toggle("Show middle 50%", value=False, help="Shade the range of the middle half of films")
+
+    films = history if genre == "All genres" else pbo.filter_movies(history, genres=[genre])
+    show(pov.plot_over_time(films, pick, band=band), dark=True, key="changed_chart")
+    decades = pov.decade_medians(films, pick)
+    cols = st.columns(len(decades) or 1)
+    for (d, v), cc in zip(decades.items(), cols):
+        cc.metric(f"{d}s", f"{v:.0f}%" if pick.startswith("%") else f"{v:,.1f}")
+    if decades:
+        takeaway(change_note(pick, decades, "Across all genres" if genre == "All genres" else f"For {genre} films"))
+
+
+def change_note(measure, decades, who):
+    """The takeaway for one measure on the How films changed slide, from its values by decade."""
+    k0, v0, k1, v1 = first_last(decades)
+    lo, hi = min(decades.values()), max(decades.values())
+    if measure == "Runtime (minutes)":
+        return (f"{who}, median runtime went from <b>{v0:.0f} minutes</b> in the {k0}s to <b>{v1:.0f}</b> in the "
+                f"{k1}s ({v1 - v0:+.0f} minutes).")
+    if measure == "IMDb rating":
+        if hi - lo <= 0.3:
+            return (f"{who}, audiences rate new popular movies <b>no better or worse</b> than old ones: the median "
+                    f"stays between {lo:.1f} and {hi:.1f} in every decade.")
+        return f"{who}, the median IMDb rating went from <b>{v0:.1f}</b> in the {k0}s to <b>{v1:.1f}</b> in the {k1}s."
+    if measure == "Metascore":
+        if hi - lo <= 5:
+            return (f"{who}, critics' scores are <b>flat too</b>: a median between {lo:.0f} and {hi:.0f} in every "
+                    "decade.")
+        return f"{who}, the median Metascore went from <b>{v0:.0f}</b> in the {k0}s to <b>{v1:.0f}</b> in the {k1}s."
+    low_decade = min(decades, key=decades.get)
+    return (f"{who}, non-English films were <b>{v0:.0f}%</b> of the {k0}s sample, {lo:.0f}% at their lowest "
+            f"({low_decade}s) and <b>{v1:.0f}%</b> in the {k1}s.")
 
 
 def genres_content():
-    header("Genres & content", "Action rose, Comedy fell, and PG-13 took over",
-           "What the films are: genres, MPAA ratings, languages and runtime. 1980–2025, 125 most-voted films per year.")
-    movies_s, genres_s = eda_frames()
+    header("Genres & content", f"{GC['riser'][0]} rose, {GC['faller'][0]} fell, and {GC['mpaa_gainer'][0]} grew",
+           f"What the films are: genres, MPAA ratings, languages and runtime. {SPAN}, 125 most-voted films per year.")
     t1, t2, t3, t4 = st.tabs(["Genres", "MPAA ratings", "Languages", "Runtime"])
 
     with t1:
-        show(pgc.plot_genre_counts(genres_s), dark=True, key="genres_chart_counts")
-        top5 = genres_s["genre_name"].value_counts().head(5).index.tolist()
-        pick = st.multiselect("Genres to compare over time", sorted(genres_s["genre_name"].unique()), default=top5,
-                              key="genres_pick")
+        show(pgc.plot_genre_counts(genres), dark=True, key="genres_chart_counts")
+        top5 = genres["genre_name"].value_counts().head(5).index.tolist()
+        pick = st.multiselect("Genres to compare over time", ALL_GENRES, default=top5, key="genres_pick")
         if pick:
-            show(pgc.plot_top_genre_shares(genres_s, genre_list=pick), dark=True, key="genres_chart_shares")
-        takeaway("Drama and Comedy are the biggest genres, but <b>Action grew from 21% to 33%</b> of films while "
-                 "<b>Comedy fell from 41% to 29%</b>. Shares, not counts: the 2020s only cover six years.")
+            show(pgc.plot_top_genre_shares(genres, genre_list=pick), dark=True, key="genres_chart_shares")
+        g0, g1 = GC["biggest"]
+        riser, _, ra, rb = GC["riser"]
+        faller, _, fa, fb = GC["faller"]
+        takeaway(f"{g0} and {g1} are the biggest genres, but <b>{riser} grew from {pct(ra)} to {pct(rb)}</b> of films "
+                 f"while <b>{faller} went from {pct(fa)} to {pct(fb)}</b> ({GC['first']}s to {GC['last']}s). "
+                 f"Shares, not counts: the {GC['last']}s only cover {LAST - GC['last'] + 1} years.")
     with t2:
-        show(pgc.plot_mpaa_shares(movies_s), dark=True, key="genres_chart_mpaa")
-        takeaway("<b>PG-13 went from 10% to 38%</b> of films (it only began in mid-1984) while PG halved. "
-                 "R stays the biggest group, and TV ratings rose to 8% in the 2020s as streaming films joined the list.")
+        show(pgc.plot_mpaa_shares(history), dark=True, key="genres_chart_mpaa")
+        gainer, ga, gb = GC["mpaa_gainer"]
+        loser, la, lb = GC["mpaa_loser"]
+        takeaway(f"<b>{gainer} went from {pct(ga)} to {pct(gb)}</b> of films ({GC['first']}s to {GC['last']}s"
+                 + ("; it only began in mid-1984" if gainer == "PG-13" else "") + ")"
+                 + f" while {loser} went from {pct(la)} to {pct(lb)}. {GC['mpaa_biggest']} is the biggest group "
+                 f"overall, and TV ratings reached {pct(GC['tv_last'])} in the {GC['last']}s.")
     with t3:
         n = st.slider("Languages to show", 5, 15, 10, key="genres_languages")
-        show(pgc.plot_language_counts(movies_s, top_n=n), dark=True, key="genres_chart_languages")
-        takeaway("A caveat more than a finding: <b>86% of the films are in English</b>, because these are the "
-                 "most-voted films on TMDb. Our findings describe well-known, mostly English-language films, not "
+        show(pgc.plot_language_counts(history, top_n=n), dark=True, key="genres_chart_languages")
+        takeaway(f"A caveat more than a finding: <b>{pct(GC['english'])} of the films are in English</b>, because "
+                 "these are the most-voted films on TMDb. Our findings describe well-known, mostly English-language films, not "
                  "world cinema.")
     with t4:
-        show(pgc.plot_runtime_by_genre(genres_s), dark=True, key="genres_chart_runtime")
-        takeaway("<b>History</b> (129 min), <b>War</b> (123) and Western (119) run longest; <b>Animation</b> (92) is "
-                 "shortest. For runtime over the years, see the Over time slide.")
+        show(pgc.plot_runtime_by_genre(genres), dark=True, key="genres_chart_runtime")
+        (l1, l2, l3), (m1, m2, m3) = GC["runtime_longest"], GC["runtime_longest_min"]
+        short, short_min = GC["runtime_shortest"]
+        takeaway(f"<b>{l1}</b> ({m1:.0f} min), <b>{l2}</b> ({m2:.0f}) and {l3} ({m3:.0f}) run longest; "
+                 f"<b>{short}</b> ({short_min:.0f}) is shortest. For runtime over the years, see the How films changed slide.")
 
 
 def critics_awards():
     header("Critics & awards", "Critics and audiences mostly agree, until you fix the scales",
-           "Metascore (critics, 0–100) vs. IMDb rating (audiences, 1–10), as of Nov 2026.")
-    movies_s, genres_s = eda_frames()
-    t1, t2, t3, t4, t5 = st.tabs(["Do they agree?", "Who disagrees?", "Biggest gaps", "Oscars by genre",
-                                  "Do Oscars pay?"])
+           f"Metascore (critics, 0–100) vs. IMDb rating (audiences, 1–10), as of the latest pipeline run ({TODAY}).")
+    t1, t2, t3, t4 = st.tabs(["Do they agree?", "Who disagrees?", "Biggest gaps", "Oscars by genre"])
 
     with t1:
         a, b = st.columns([1, 2])
         color = a.selectbox("Color dots by", ["Nothing", "Decade", "MPAA rating"])
-        years = b.slider("Release years", 1980, 2025, (1980, 2025))
-        sub = movies_s[movies_s["year"].between(*years)]
+        years = b.slider("Release years", FIRST, LAST, (FIRST, LAST))
+        sub = history[history["year"].between(*years)]
         show(pca.plot_critics_vs_audiences(sub, color_by={"Nothing": None, "Decade": "decade",
                                                           "MPAA rating": "rating_group"}[color]))
-        takeaway("Critics and audiences <b>mostly agree</b> (r ≈ 0.74). In raw points critics are tougher: only "
-                 "about 1 in 4 films sits above the dashed line.")
+        agree = "mostly agree" if CR["r"] >= 0.5 else "only loosely agree"
+        takeaway(f"Critics and audiences <b>{agree}</b> (r = {CR['r']:.2f}). In raw points critics are tougher: only "
+                 f"{pct(CR['above_line'])} of films sit above the dashed line.")
     with t2:
         method = st.radio("Measure the gap with", ["Percentile ranks (fair)", "Raw points (Metascore − IMDb × 10)"],
                           horizontal=True)
         m = "percentile" if method.startswith("Percentile") else "points"
-        show(pca.plot_score_gap_by_genre(genres_s, method=m))      # slider under the chart steps through decades
+        show(pca.plot_score_gap_by_genre(genres, method=m))        # slider under the chart steps through decades
         if m == "points":
-            takeaway("In raw points <b>nearly every genre looks audience-favored</b>. That's a scale artifact: IMDb × 10 "
-                     "runs ~9 points above Metascore and bunches up. Switch to percentile ranks.")
+            takeaway(f"In raw points <b>{pct(CR['audience_side_points'])} of genres look audience-favored</b>. That's a "
+                     f"scale artifact: IMDb × 10 runs about {CR['offset']:.0f} points above Metascore and bunches up. "
+                     "Switch to percentile ranks.")
         else:
-            takeaway("On a fair scale, critics rank <b>Horror</b> (and Family, Mystery) higher than audiences do; "
-                     "audiences favor <b>Westerns, War and History</b>. The gap was near zero until the <b>2020s</b>, "
-                     "when critics rated films well above audiences in nearly every genre. Use the decade slider.")
+            c0, c1, c2 = CR["critic_genres"]
+            a0, a1, a2 = CR["audience_genres"]
+            last_gap = CR["decade_gap"][CR["last_decade"]]
+            if CR["earlier_max"] is not None and abs(last_gap) > 2 * CR["earlier_max"]:
+                trend = (f"The overall gap stayed within ±{CR['earlier_max']:.0f} points until the "
+                         f"<b>{CR['last_decade']}s</b>, when critics rated films {abs(last_gap):.0f} points "
+                         f"{'above' if last_gap > 0 else 'below'} audiences.")
+            else:
+                trend = "The overall gap stays small in every decade."
+            takeaway(f"On a fair scale, critics rank <b>{c0}</b> (and {c1}, {c2}) higher than audiences do; audiences "
+                     f"favor <b>{a0}, {a1} and {a2}</b>. {trend} Use the decade slider.")
     with t3:
         a, b = st.columns(2)
         n = a.slider("Films each way", 5, 20, 10)
         method = b.radio("Rank by", ["Raw points", "Percentile ranks"], horizontal=True, key="gap_rank")
-        show(pca.plot_biggest_score_gaps(movies_s, n=n, method="points" if method == "Raw points" else "percentile"))
-        takeaway("Critics championed <i>I Saw the TV Glow</i>, <i>Moonlight</i> and even <i>Snow White</i> (2025: "
-                 "IMDb 2.2, Metascore 50); audiences love comedies and thrillers critics panned "
-                 "(<i>Billy Madison</i>, <i>Half Baked</i>, <i>I Am Sam</i>).")
+        show(pca.plot_biggest_score_gaps(history, n=n, method="points" if method == "Raw points" else "percentile"))
+        crit, aud = CR["critic_films"], CR["audience_films"]
+
+        def names(films):
+            titles = [f"<i>{f}</i>" for f, _, _ in films]
+            return ", ".join(titles[:-1]) + " and " + titles[-1] if len(titles) > 1 else "".join(titles)
+        takeaway("In raw points, critics liked " + names(crit)
+                 + f" far more than audiences did (<i>{crit[0][0]}</i>: IMDb {crit[0][1]:.1f}, Metascore {crit[0][2]:.0f}); "
+                 "audiences liked " + names(aud)
+                 + f" far more than critics did (<i>{aud[0][0]}</i>: IMDb {aud[0][1]:.1f}, Metascore {aud[0][2]:.0f}).")
     with t4:
         view = st.radio("Show", ["Oscar nods by genre and decade", "Genre mix of nominees"], horizontal=True)
         if view.startswith("Oscar nods"):
-            show(pca.plot_oscars_by_genre(genres_s))                # buttons switch % of films / number of films
+            show(pca.plot_oscars_by_genre(genres))                  # buttons switch % of films / number of films
         else:
-            show(pca.plot_oscar_genre_mix(genres_s))                # slider steps through decades
-        takeaway("<b>History</b> (55–62% through the 2010s) and <b>War</b> films are the most Oscar-heavy; <b>Animation</b> jumped from "
-                 "6% to 30–37% once Best Animated Feature began (2001); <b>Romance</b> fell from 34% to 13%. "
-                 "By volume, nominees are mostly <b>Dramas</b>. Counts films with any win or nomination.")
-    with t5:
-        view = st.radio("Compare revenue", ["Overall", "At the same budget level"], horizontal=True)
-        if view == "Overall":
-            show(pca.plot_revenue_by_oscar_status(movies_s))
-        else:
-            show(pca.plot_revenue_by_budget_and_oscars(movies_s))
-        takeaway("Compared with films of the same budget, Oscar winners earn <b>about twice as much</b> (1.9–2.3×); "
-                 "nominees who don't win earn only 1.2–1.5×. The premium has narrowed in the <b>2020s</b> (~1.6×). "
-                 "Lifetime box office in nominal USD, so this is an association, not proof of cause.")
+            show(pca.plot_oscar_genre_mix(genres))                  # slider steps through decades
+        (t1g, t1s), (t2g, t2s) = CR["oscar_top"]
+        rg, ra, rb = CR["oscar_riser"]
+        fg, fa, fb = CR["oscar_faller"]
+        d0, d1 = CR["oscar_decades"]
+        takeaway(f"<b>{t1g}</b> ({pct(t1s)} of its films) and <b>{t2g}</b> ({pct(t2s)}) are the most Oscar-heavy "
+                 f"genres; <b>{rg}</b> rose from {pct(ra)} to {pct(rb)} ({d0}s to {d1}s)"
+                 + (" once Best Animated Feature began (2001)" if rg == "Animation" else "")
+                 + f"; <b>{fg}</b> fell from {pct(fa)} to {pct(fb)}. By volume, nominees are mostly "
+                 f"<b>{CR['oscar_most_common']}</b> films. Counts films with any win or nomination.")
 
 
-def money_slide():
-    header("Money", "Budget and buzz sell tickets. Reviews don't.",
-           "Worldwide box office: films released 2000–2025 with verified figures. US box office: 1980–2025. "
-           "Nominal USD, medians.")
-    movies_s, _ = eda_frames()
-    a, b = st.columns([1, 2])
-    years = a.slider("Release years", 1980, 2025, (1980, 2025), key="money_years")
-    pick_genres = b.multiselect("Genres (empty = all)", ALL_GENRES, key="money_genres")
-    films = pbo.filter_movies(movies_s, years=years, genres=pick_genres)
+def box_office():
+    header("Box office", "Budget and buzz sell tickets. Reviews don't.",
+           f"Worldwide box office: films released 2000–{LAST} with verified figures. US box office: {SPAN}. "
+           "Nominal USD, medians. Chart subtitles follow the year range; takeaways describe all films.")
+    years = st.slider("Release years", FIRST, LAST, (FIRST, LAST), key="bo_years")
+    films = pbo.filter_movies(history, years=years)
     t1, t2, t3, t4, t5, t6 = st.tabs(["Budget vs. box office", "What predicts it?", "Blockbusters",
                                       "Return on investment", "Over time", "Where & when"])
 
     with t1:
-        options = pbo.film_options(films)
-        film = st.selectbox("Highlight a film", list(options), index=None, placeholder="Start typing a title…",
-                            key="money_film")
-        show(pbo.plot_budget_vs_box_office(films, highlight=options.get(film)), dark=True, key="money_chart_budget")
-        takeaway("<b>86%</b> of films earn back their budget, but only <b>54%</b> reach 2.5×, a common rule of thumb "
-                 "for real profit (all genres, 2000–2025).")
+        options = pbo.film_options(pbo.budget_chart_films(films))          # only films on this chart
+        film = st.selectbox(f"Highlight a film (2000–{LAST} films with a budget)", list(options), index=None,
+                            placeholder="Start typing a title…", key="bo_film")
+        show(pbo.plot_budget_vs_box_office(films, highlight=options.get(film)), dark=True, key="bo_chart_budget")
+        takeaway(f"Across all films, <b>{pct(BO['broke_even'])}</b> earn back their budget, but only "
+                 f"<b>{pct(BO['hit_2_5x'])}</b> reach 2.5×, a common rule of thumb for real profit ({BO['ww_span']}).")
     with t2:
-        market = st.radio("Box office", ["Worldwide", "US"], horizontal=True, key="money_market").lower()
-        show(pbo.plot_box_office_predictors(films, market=market), dark=True, key="money_chart_predictors")
+        market = st.radio("Box office", ["Worldwide", "US"], horizontal=True, key="bo_market").lower()
+        show(pbo.plot_box_office_predictors(films, market=market), dark=True, key="bo_chart_predictors")
         factor = st.radio("Look closer at", ["Critic score", "Audience score", "Popularity"], horizontal=True,
-                          key="money_factor")
+                          key="bo_factor")
         col = {"Critic score": "metascore", "Audience score": "imdb_rating", "Popularity": "imdb_votes"}[factor]
-        show(pbo.plot_vs_box_office(films, col, market=market, highlight=options.get(film)), dark=True,
-             key="money_chart_factor")
-        takeaway("<b>Budget</b> (0.72) and <b>popularity</b> (0.56) go with box office; critic and audience "
-                 "scores barely do (about 0). Reviews don't sell tickets for the typical film.")
+        factor_options = pbo.film_options(pbo.factor_chart_films(films, col, market))   # only films on this chart
+        factor_film = st.selectbox("Highlight a film", list(factor_options), index=None,
+                                   placeholder="Start typing a title…", key="bo_film_factor",
+                                   help=f"Lists only the films on this chart: worldwide box office covers 2000–{LAST}, "
+                                        f"US box office {SPAN}")
+        show(pbo.plot_vs_box_office(films, col, market=market, highlight=factor_options.get(factor_film)), dark=True,
+             key="bo_chart_factor")
+        c = BO["corr"]
+        cb, cp = c["Budget"], c["Popularity (IMDb votes)"]
+        ca, cc = c["Audience score (IMDb rating)"], c["Critic score (Metascore)"]
+        takeaway(f"Across all films, <b>budget</b> ({cb:.2f}) and <b>popularity</b> ({cp:.2f}) go with box office; "
+                 f"audience ({ca:.2f}) and critic ({cc:.2f}) scores barely do."
+                 + (" Reviews don't sell tickets for the typical film." if max(abs(ca), abs(cc)) < 0.2 else ""))
     with t3:
-        a, b = st.columns(2)
-        rating = a.radio("Rating", ["Metascore", "IMDb rating"], horizontal=True, key="money_rating")
-        cutoff = b.slider("Blockbuster cutoff (worldwide, $M)", 250, 1000, 500, step=50, key="money_cutoff")
+        a, b, c = st.columns([1, 1, 2])
+        market3 = a.radio("Box office", ["Worldwide", "US"], horizontal=True, key="bo_market3").lower()
+        rating = b.radio("Rating", ["Metascore", "IMDb rating"], horizontal=True, key="bo_rating")
+        cutoff = c.slider("Blockbuster cutoff (worldwide, $M)", 250, 1000, 500, step=50, key="bo_cutoff",
+                          help="US box office: films from 2000 on use this worldwide cutoff; films before 2000 use "
+                               f"a US cutoff that scales with it ({pbo.money(pbo.PRE_2000_US_BLOCKBUSTER)} US when the worldwide "
+                               f"cutoff is {pbo.money(pbo.WORLDWIDE_BLOCKBUSTER)})")
         show(pbo.plot_blockbuster_ratings(films, "metascore" if rating == "Metascore" else "imdb_rating",
-                                          threshold=cutoff * 1e6), dark=True, key="money_chart_blockbusters")
-        takeaway("Hits are rarely panned: only <b>3%</b> of $500M+ blockbusters got unfavorable reviews, vs. 17% of "
-                 "other films. Audiences like them more too: <b>16%</b> are rated 8+ on IMDb, vs. 4%.")
+                                          market=market3, threshold=cutoff * 1e6), dark=True,
+             key="bo_chart_blockbusters")
+        bb = pbo.blockbuster_facts(history, market3, cutoff * 1e6)
+        text = (f"Across all films, only <b>{pct(bb['panned_hits'])}</b> of {pbo.money(cutoff * 1e6)}+ blockbusters "
+                f"got unfavorable reviews, vs. {pct(bb['panned_other'])} of other films. <b>{pct(bb['top_hits'])}</b> "
+                f"are rated 8+ on IMDb, vs. {pct(bb['top_other'])}.")
+        if market3 == "worldwide":
+            us_bb = pbo.blockbuster_facts(history, "us", cutoff * 1e6)
+            if us_bb["panned_hits"] < us_bb["panned_other"] and us_bb["top_hits"] > us_bb["top_other"]:
+                text += f" The same patterns hold with US box office back to {FIRST}."
+        takeaway(text)
     with t4:
-        view = st.radio("Group by", ["Genre", "Decade", "MPAA rating"], horizontal=True, key="money_roi")
-        show(pbo.plot_roi_by(films, {"Genre": "genre", "Decade": "decade", "MPAA rating": "rating_group"}[view],
-                             genres=pick_genres or None), dark=True, key="money_chart_roi")
-        takeaway("<b>Animation</b> returns the most (3.5× its budget) and Westerns the least (1.8×). "
-                 "<b>G-rated</b> films return 4.0×.")
+        view = st.radio("Group by", ["Genre", "Decade", "MPAA rating"], horizontal=True, key="bo_roi")
+        show(pbo.plot_roi_by(films, {"Genre": "genre", "Decade": "decade", "MPAA rating": "rating_group"}[view]),
+             dark=True, key="bo_chart_roi")
+        (tg, tv), (bg, bv), (rg, rv) = BO["roi_top"], BO["roi_bottom"], BO["rating_top"]
+        takeaway(f"Across all films, <b>{tg}</b> returns the most ({tv:.1f}× its budget) and {bg} the least "
+                 f"({bv:.1f}×). <b>{rg}-rated</b> films return {rv:.1f}×, the most of any MPAA rating.")
     with t5:
         a, b = st.columns([2, 1])
-        market5 = a.radio("Box office", ["US", "Worldwide"], horizontal=True, key="money_market5").lower()
-        budget = b.checkbox("Show budget", value=True, key="money_budget")
-        show(pbo.plot_box_office_over_time(films, market=market5, show_budget=budget), dark=True, key="money_chart_over_time")
-        takeaway("Budgets and box office rose together until <b>COVID-19</b> (shaded) cut box office in 2020–2021. "
-                 "Nominal dollars, not adjusted for inflation.")
+        market5 = a.radio("Box office", ["US", "Worldwide"], horizontal=True, key="bo_market5").lower()
+        budget = b.checkbox("Show budget", value=True, key="bo_budget")
+        show(pbo.plot_box_office_over_time(films, market=market5, show_budget=budget), dark=True,
+             key="bo_chart_over_time")
+        (y0, b0), b2000, later = BO["budget_first"], BO["budget_2000"], BO["budget_after_2000"]
+        parts = []
+        if b2000 and later:
+            parts.append(f"Median budgets rose about <b>{b2000 / b0:.0f}×</b> from {y0} to 2000, then leveled off "
+                         f"around {pbo.money(later)} a film.")
+        if BO["us_2019"] and BO["us_2020"]:
+            parts.append(f"<b>COVID-19</b> (shaded) cut the median US box office from {pbo.money(BO['us_2019'])} "
+                         f"(2019) to {pbo.money(BO['us_2020'])} (2020).")
+        takeaway(" ".join(parts) + " Nominal dollars, not adjusted for inflation.")
     with t6:
         share_by = st.radio("US share of box office by", ["Release year", "Genre"], horizontal=True,
-                            key="money_share")
-        show(pbo.plot_us_share(films, "year" if share_by == "Release year" else "genre",
-                               genres=pick_genres or None), dark=True, key="money_chart_us_share")
+                            key="bo_share")
+        show(pbo.plot_us_share(films, "year" if share_by == "Release year" else "genre"), dark=True,
+             key="bo_chart_us_share")
         months_by = st.radio("Release months by", ["Median US box office", "Number of films"], horizontal=True,
-                             key="money_months")
+                             key="bo_months")
         show(pbo.plot_release_months(films, "box_office" if months_by.startswith("Median") else "films"), dark=True,
-             key="money_chart_months")
-        takeaway("The US share of the typical film's box office fell from <b>56%</b> (2000) to as low as 38% (2013). "
-                 "<b>June</b> releases earn the most in the US ($58M median), September the least ($19M).")
+             key="bo_chart_months")
+        (sy, sv), (ly, lv) = BO["share_first"], BO["share_low"]
+        (best, bv), (worst, wv) = BO["month_best"], BO["month_worst"]
+        takeaway(f"Across all films, the US share of the typical film's box office went from <b>{pct(sv)}</b> ({sy}) to "
+                 f"as low as {pct(lv)} ({ly}). <b>{month_name(best)}</b> releases earn the most in the US "
+                 f"({pbo.money(bv)} median), {month_name(worst)} the least ({pbo.money(wv)}).")
 
 
-def now_showing():
-    header("Now showing", "What's on the marquee today?",
-           "TMDb's trending and now-playing lists, one snapshot per pipeline run. Colors show how old each movie is.")
-    a, b, c = st.columns(3)
-    day = a.selectbox("Day", SNAP_DAYS[::-1])
-    lst = b.selectbox("List", ["trending", "now_playing"], format_func=lambda s: s.replace("_", " ").title())
-    n = c.slider("Show top", 5, 50, 20, step=5)
-    snap = snaps[(snaps["snapshot_date"] == day) & (snaps["list_type"] == lst)].nsmallest(n, "rank")
-    age_colors = {"Not out yet": CREAM, "< 1 month": GOLD, "1–3 months": "#E07A1F",
-                  "3–12 months": RED, "1 year +": "#6B4C4C"}
-    fig = px.bar(snap.sort_values("rank", ascending=False), x="popularity", y="title", orientation="h",
-                 color="age_group", color_discrete_map=age_colors,
-                 category_orders={"age_group": list(age_colors)},
-                 hover_data={"rank": True, "release_date": True, "vote_average": ":.1f", "age_group": False},
-                 labels={"popularity": "TMDb popularity", "title": "", "age_group": "Released"},
-                 title=f"Top {n} {lst.replace('_', ' ')} on {day}")
-    show(fig, max(420, 26 * len(snap)))
-    takeaway("Notice the colors: the trending list is almost all <b>brand-new or upcoming</b> releases. "
-             "And rank ≠ popularity bar length: TMDb's trending rank measures today's activity, not its popularity score.")
-    with st.expander("See the list as a table"):
-        st.dataframe(snap[["rank", "title", "release_date", "age_days", "popularity", "vote_average", "vote_count"]],
-                     hide_index=True, width="stretch")
+def trending_now():
+    header("What's trending right now", f"TMDb's trending list, {TODAY}",
+           f"The latest list the pipeline saved, compared with the popular films of {SPAN}. "
+           "Rerun the pipeline and this slide updates.")
+    c = st.columns(3)
+    c[0].metric("Trending films", TRENDING["films"])
+    c[1].metric(f"Not released yet ({TRENDING['unreleased']} films)", f"{TRENDING['unreleased_share']:.0%}")
+    c[2].metric(f"Unreleased in the top {TRENDING['top']}", f"{TRENDING['unreleased_in_top']} of {TRENDING['top']}")
 
+    show(ptr.plot_trending_genres(snapshots, all_movies), dark=True, key="trend_chart_genres")
 
-def why_trend():
-    header("The answer", "What makes a movie trend? Being new.",
-           "One week of trending lists: timing, staying power, quality and genre.")
-    t1, t2, t3, t4 = st.tabs(["Timing", "Staying power", "Does quality matter?", "Genres"])
-
-    with t1:
-        lst = st.radio("Compare", ["Trending", "Now playing", "Both"], horizontal=True)
-        df = snaps if lst == "Both" else snaps[snaps["list_type"] == lst.lower().replace(" ", "_")]
-        share = (df.groupby(["list_type", "age_group"], observed=False).size()
-                   .groupby(level=0).transform(lambda s: s / s.sum() * 100).rename("pct").reset_index())
-        share["list_type"] = share["list_type"].str.replace("_", " ").str.title()
-        fig = px.bar(share, x="age_group", y="pct", color="list_type", barmode="group",
-                     color_discrete_map={"Trending": GOLD, "Now Playing": RED},
-                     text=share["pct"].round(0).astype(int).astype(str) + "%",
-                     labels={"age_group": "Movie's age on the day it was listed", "pct": "% of list entries", "list_type": ""},
-                     title="How old are the movies on each list?")
-        show(fig, 420)
-        tr = snaps[snaps["list_type"] == "trending"]
-        c = st.columns(3)
-        c[0].metric("Trending entries under 3 months old", f"{(tr['age_days'].between(0, 90)).mean():.0%}")
-        c[1].metric("Not even released yet", f"{(tr['age_days'] < 0).mean():.0%}")
-        c[2].metric("Trending movies from 2026+", f"{(trending_movies['year'] >= 2026).mean():.0%}")
-        takeaway("Trending is about <b>timing</b>. Nearly 2 in 3 entries are under 3 months old, about 1 in 10 is "
-                 "pre-release hype, and almost nothing older than a year makes the list.")
-
-    with t2:
-        days_on = trend.groupby("tmdb_id").agg(title=("title", "first"), days=("snapshot_date", "nunique"),
-                                               best=("rank", "min"), avg=("rank", "mean"))
-        a, b = st.columns(2)
-        with a:
-            vc = days_on["days"].value_counts().sort_index().reset_index()
-            fig = px.bar(vc, x="days", y="count", color_discrete_sequence=[GOLD],
-                         labels={"days": f"Days on the trending list (of {len(SNAP_DAYS)})", "count": "Movies"},
-                         title=f"{len(days_on)} movies trended this week")
-            show(fig, 360)
-        with b:
-            rows = []
-            for d1, d2 in zip(SNAP_DAYS, SNAP_DAYS[1:]):
-                A, B = trend[trend["snapshot_date"] == d1], trend[trend["snapshot_date"] == d2]
-                rows.append({"day": d2,
-                             "Whole list": len(set(A["tmdb_id"]) & set(B["tmdb_id"])) / len(A) * 100,
-                             "Top 10": len(set(A[A["rank"] <= 10]["tmdb_id"]) & set(B[B["rank"] <= 10]["tmdb_id"])) * 10})
-            churn = pd.DataFrame(rows).melt("day", var_name="part", value_name="kept")
-            fig = px.line(churn, x="day", y="kept", color="part", markers=True,
-                          color_discrete_map={"Whole list": GOLD, "Top 10": RED},
-                          labels={"day": "Snapshot", "kept": "% still there from the previous snapshot", "part": ""},
-                          title="Who stays from one snapshot to the next?")
-            fig.update_yaxes(range=[0, 105])
-            show(fig, 360)
-        st.markdown("**On the list every single day**")
-        regulars = days_on[days_on["days"] == len(SNAP_DAYS)].sort_values("avg").head(10)
-        st.dataframe(regulars.rename(columns={"best": "best rank", "avg": "average rank"}).round(1),
-                     hide_index=True, width="stretch")
-        rho = days_on["best"].corr(days_on["days"], method="spearman")
-        takeaway(f"About <b>1 in 4</b> movies drop off between snapshots, but the top is sticky, and movies that climb "
-                 f"higher stay longer (ρ = {rho:.2f}). The all-week regulars are mostly <b>franchises</b>.")
-
-    with t3:
-        opts = {"TMDb popularity score": ("popularity", True), "TMDb rating (reliable only)": ("vote_average", False),
-                "Number of TMDb votes": ("vote_count", True), "Days since release": ("age_days", False)}
-        pick = st.radio("Plot trending rank against", list(opts), horizontal=True)
-        col, logy = opts[pick]
-        df = trend if col != "vote_average" else trend[trend["reliable_vote_average"] == "yes"]
-        df = df[df[col] > 0] if logy else df
-        fig = px.scatter(df, x="rank", y=col, log_y=logy, hover_name="title", opacity=0.6,
-                         hover_data={"snapshot_date": True}, color_discrete_sequence=[GOLD],
-                         labels={"rank": "Trending rank (1 = top)", col: pick},
-                         title=f"Trending rank vs. {pick.lower()}")
-        fig.update_traces(marker=dict(size=7))
-        a, b = st.columns([3, 1])
-        with a:
-            show(fig, 440)
-        with b:
-            st.metric("Spearman ρ", f"{df['rank'].corr(df[col], method='spearman'):.2f}")
-            st.caption("Near 0 = rank has nothing to do with it. Negative = higher values go with better (lower) ranks.")
-        takeaway("Rank has <b>no relationship with rating or vote count</b>, only a moderate one with popularity. "
-                 "Trending measures <b>attention right now</b>, not quality.")
-
-    with t4:
-        def share(ids):
-            sub = genres[genres["tmdb_id"].isin(ids)]
-            return sub.groupby("genre_name")["tmdb_id"].nunique() / len(set(ids)) * 100
-        lift = pd.DataFrame({"trending": share(trending_movies["tmdb_id"]),
-                             "baseline": share(hist[hist["decade"] == 2020]["tmdb_id"])}).fillna(0)
-        lift["n"] = genres[genres["tmdb_id"].isin(trending_movies["tmdb_id"])].groupby("genre_name").size()
-        lift = lift[lift["n"] >= 10]
-        lift["lift"] = lift["trending"] / lift["baseline"]
-        lift = lift.sort_values("lift").reset_index()
-        lift["side"] = np.where(lift["lift"] >= 1, "More common on trending", "Less common on trending")
-        fig = px.bar(lift, x="lift", y="genre_name", orientation="h", color="side",
-                     color_discrete_map={"More common on trending": GOLD, "Less common on trending": DIM},
-                     hover_data={"trending": ":.1f", "baseline": ":.1f", "n": True, "side": False},
-                     labels={"lift": "Share on trending ÷ share among 2020s popular films", "genre_name": "",
-                             "side": "", "trending": "% of trending", "baseline": "% of 2020s films", "n": "trending movies"},
-                     title="Which genres show up on trending more than usual?")
-        fig.add_vline(x=1, line_dash="dash", line_color=CREAM)
-        show(fig, 500)
-        takeaway("Genre matters <b>less than timing</b>. Animation shows up a bit more (holiday season); Mystery, Horror "
-                 "and Sci-Fi a bit less. One late-November week is a small, seasonal window, so treat this as a hint.")
+    st.subheader(f"Top {TRENDING['top']} today")
+    st.dataframe(ptr.trending_top(snapshots, all_movies, top=TRENDING["top"]), hide_index=True, width="stretch")
+    st.subheader("Is my movie trending?")
+    query = st.text_input("Search any film in the database", placeholder="e.g. Dune", key="trend_search")
+    results = ptr.search_trending(snapshots, all_movies, query)
+    if query and results.empty:
+        st.info(f"No film in the database matches “{query}”.")
+    elif query:
+        st.dataframe(results, hide_index=True, width="stretch")
+    above = ", ".join(ptr.genres_above_usual(snapshots, all_movies))
+    takeaway(f"<b>{TRENDING['unreleased_share']:.0%}</b> of today's trending films aren't out yet, including "
+             f"<b>{TRENDING['unreleased_in_top']} of the top {TRENDING['top']}</b>: trending reflects hype as well as "
+             f"viewing. Genres trending furthest above their usual share: <b>{above}</b>.")
 
 
 def takeaways():
     header("Roll credits", "What we learned",
-           "Trending is a measure of attention, not quality.")
+           "What's trending is new and hyped; what earns is big-budget and popular; reviews matter less than you'd think.")
+    above = ", ".join(ptr.genres_above_usual(snapshots, all_movies))
     a, b, c = st.columns(3)
-    a.markdown(card("What makes a movie trend", "<ul><li><b>Being new</b>: ~2 in 3 entries are under 3 months old"
-                    "</li><li><b>Pre-release hype</b>: ~1 in 10 isn't out yet</li><li><b>Franchises</b> hold the "
-                    "top spots all week</li><li>Ratings and genre <b>barely matter</b></li></ul>"), unsafe_allow_html=True)
-    b.markdown(card("45 years of popular movies", "<ul><li>~10 minutes <b>longer</b></li><li>Budgets ~4× "
-                    "<b>bigger</b> (nominal)</li><li>Action up, Comedy down; <b>PG-13</b> took over</li><li>Revenue <b>crashed in 2020</b></li><li>Ratings <b>flat</b>; critics and "
-                    "audiences mostly agree</li></ul>"), unsafe_allow_html=True)
-    c.markdown(card("Money", "<ul><li>86% earn back their budget, only <b>54% reach 2.5×</b></li><li>Budget and "
-                    "popularity predict box office; <b>ratings don't</b></li><li>Blockbusters are <b>rarely panned</b>"
-                    "</li><li><b>Animation</b> returns the most (3.5×)</li></ul>"), unsafe_allow_html=True)
+    a.markdown(card("What's trending right now", f"<ul><li><b>{TRENDING['films']}</b> films on the {TODAY} list</li>"
+                    f"<li><b>{TRENDING['unreleased_share']:.0%}</b> aren't out yet, including "
+                    f"<b>{TRENDING['unreleased_in_top']} of the top {TRENDING['top']}</b></li>"
+                    f"<li>Trending above their usual share: <b>{above}</b></li></ul>"), unsafe_allow_html=True)
+    k0, r0, k1, r1 = first_last(DECADES["Runtime (minutes)"])
+    bb = pbo.blockbuster_facts(history)
+    b.markdown(card(f"Popular movies, {SPAN}",
+                    f"<ul><li>Median runtime <b>{r1 - r0:+.0f} minutes</b> ({k0}s to {k1}s)</li>"
+                    f"<li>{GC['riser'][0]} up, {GC['faller'][0]} down; <b>{GC['mpaa_gainer'][0]}</b> grew</li>"
+                    f"<li>{change_headline().split(', and ')[1].capitalize()}; critics and audiences agree "
+                    f"(r = {CR['r']:.2f})</li>"
+                    + (f"<li>Median US box office fell from {pbo.money(BO['us_2019'])} (2019) to "
+                       f"{pbo.money(BO['us_2020'])} (2020)</li>" if BO["us_2019"] and BO["us_2020"] else "")
+                    + "</ul>"), unsafe_allow_html=True)
+    c.markdown(card("Box office", f"<ul><li>{pct(BO['broke_even'])} earn back their budget, only "
+                    f"<b>{pct(BO['hit_2_5x'])} reach 2.5×</b></li>"
+                    f"<li>Budget ({BO['corr']['Budget']:.2f}) and popularity "
+                    f"({BO['corr']['Popularity (IMDb votes)']:.2f}) go with box office; ratings barely do</li>"
+                    f"<li>{pct(bb['panned_hits'])} of $500M+ blockbusters were badly reviewed, vs. "
+                    f"{pct(bb['panned_other'])} of other films</li>"
+                    f"<li><b>{BO['roi_top'][0]}</b> returns the most ({BO['roi_top'][1]:.1f}×)</li></ul>"),
+               unsafe_allow_html=True)
     st.write("")
     x, y = st.columns(2)
     x.markdown(card("Data lessons", "<ul><li>Compare scores on the <b>same scale</b>, or the conclusion flips</li>"
-                    "<li>'Worldwide' revenue before 2000 is often US-only</li></ul>"), unsafe_allow_html=True)
+                    "<li>'Worldwide' box office before 2000 is often just the US total</li></ul>"), unsafe_allow_html=True)
     y.markdown(card("Caveats &amp; next steps", "<ul><li>History = 125 <b>most-voted</b> films per year</li>"
-                    "<li>Money is nominal (not inflation-adjusted)</li><li>Only <b>6 days</b> of lists so far: "
-                    "schedule the DAG daily to track trends over months</li></ul>"), unsafe_allow_html=True)
+                    "<li>Money is nominal (not inflation-adjusted)</li><li>Trending is <b>one day's list</b>: "
+                    "rerun the pipeline, or schedule the DAG daily, to refresh it</li></ul>"), unsafe_allow_html=True)
 
 
 def lookup():
     header("Audience requests", "Look up any movie",
-           "Type a title. Percentiles compare against the 1980–2025 history sample.")
-    labels = movies.sort_values(["was_trending", "imdb_votes"], ascending=False)["label"].tolist()
-    pick = st.selectbox("Movie", labels, index=None, placeholder="Start typing a title…")
+           f"Type a title. Ratings are compared with the {SPAN} history sample.")
+    films = all_movies.merge(ptr.latest_trending(snapshots, all_movies)[["tmdb_id", "rank"]], on="tmdb_id", how="left")
+    films = films.sort_values(["rank", "imdb_votes"], ascending=[True, False], na_position="last")
+    labels = {int(i): label for i, label in
+              zip(films["tmdb_id"], films["title"] + " (" + films["year"].astype("string").fillna("?") + ")")}
+    pick = st.selectbox("Movie", list(labels), format_func=labels.get, index=None, placeholder="Start typing a title…")
     if pick is None:
-        st.info("Pick a movie above. Trending movies are listed first.")
+        st.info("Pick a movie above. Today's trending movies are listed first.")
     else:
-        m = movies[movies["label"] == pick].iloc[0]
-
-        def pct(col):
-            if pd.isna(m[col]):
-                return None
-            return f"{(hist[col].dropna() < m[col]).mean():.0%} percentile"
-
-        st.markdown(f"### {m['title']}")
-        st.caption(f"{m['release_date']} · {m['genres'] or 'no genres'} · {m['rated'] or 'unrated'} · "
-                   f"{'' if pd.isna(m['runtime_min']) else f'{int(m.runtime_min)} min'}")
-        c = st.columns(5)
-        c[0].metric("IMDb", "n/a" if pd.isna(m["imdb_rating"]) else m["imdb_rating"], pct("imdb_rating"), delta_color="off")
-        c[1].metric("Metascore", "n/a" if pd.isna(m["metascore"]) else int(m["metascore"]), pct("metascore"), delta_color="off")
-        c[2].metric("Budget", money(m["budget_usd"]))
-        c[3].metric("Revenue", money(m["revenue_usd"]))
-        c[4].metric("ROI", "n/a" if pd.isna(m["roi"]) else f"{m['roi']:.1f}×", pct("roi"), delta_color="off")
-        if isinstance(m["awards"], str) and m["awards"]:
-            st.markdown(f"🏆 {m['awards']}")
-        hist_rows = snaps[snaps["tmdb_id"] == m["tmdb_id"]]
-        if len(hist_rows):
-            fig = px.line(hist_rows, x="snapshot_date", y="rank", color="list_type", markers=True,
-                          color_discrete_map={"trending": GOLD, "now_playing": RED},
-                          labels={"snapshot_date": "Snapshot", "rank": "Rank", "list_type": "List"},
-                          title="Rank on the daily lists")
-            fig.update_yaxes(autorange="reversed")
-            show(fig, 320)
-        else:
-            st.caption("Never appeared on the trending or now-playing lists.")
+        f = pov.movie_facts(all_movies, history, snapshots, pick)
+        st.markdown(f"### {f['title']}")
+        st.caption(f["details"])
+        c = st.columns(6)
+        c[0].metric("IMDb", f["imdb"], f["imdb_pct"], delta_color="off")
+        c[1].metric("Metascore", f["metascore"], f["metascore_pct"], delta_color="off")
+        c[2].metric("Budget", f["budget"])
+        c[3].metric("US box office", f["us_box_office"])
+        c[4].metric("Worldwide", f["worldwide_box_office"],
+                    help="Worldwide box office: verified figures only (films released 2000 or later)")
+        c[5].metric("ROI", f["roi"], help="Worldwide box office / budget, verified figures only")
+        d = st.columns(2)
+        d[0].metric(f"Trending today ({TRENDING['date']:%b %d})", f["trending"])
+        d[1].metric("In theaters now", f["in_theaters"])
+        if f["awards"]:
+            st.markdown(f"🏆 {f['awards']}")
 
     with st.expander("Browse the clean tables"):
         table = st.selectbox("Table", ["movies_clean", "movie_genres_clean", "daily_snapshots_clean", "pipeline_runs"])
-        df = run_query(f"SELECT * FROM {table}")
-        st.caption(f"{len(df):,} rows")
-        st.dataframe(df, hide_index=True, width="stretch")
+        if table in have:
+            df = run_query(f"SELECT * FROM {table}")
+            st.caption(f"{len(df):,} rows")
+            st.dataframe(df, hide_index=True, width="stretch")
+        else:
+            st.caption(f"{table} doesn't exist yet (it's written by log_run.py).")
 
 
 # ---- slide order: add one entry per slide
@@ -724,33 +705,31 @@ def lookup():
 # sidebar numbers, "Reel N" headings and the Prev / Next buttons all follow it.
 SLIDES = {
     "Opening": (opening,
-                "Introduce the team and the question. The pipeline is the data-engineering half; this talk is the "
+                "Introduce the team and the four questions. The pipeline is the data-engineering half; this talk is the "
                 "analysis half. Everything here comes from the clean tables the DAG builds."),
     "The data": (the_data,
-                 "Point out that only a handful of movies are in both datasets. Toggle to 'Trending movies' to show how empty their "
-                 "ratings are."),
-    "Over time": (over_time,
-                  "Start on runtime, then budget and revenue (point out the COVID band), then IMDb rating to show "
-                  "it's flat. Save the US-only revenue measure as the data-quality punchline. Ask the room to pick "
-                  "a genre."),
+                 "Point out that only a handful of movies are in both datasets. Toggle to 'Trending today' to show how "
+                 "empty their ratings are. The second chart explains why worldwide box office starts in 2000."),
+    "How films changed": (how_films_changed,
+                          "Start on runtime, then IMDb rating to show it's flat. Ask the room to pick a genre. "
+                          "Budgets and box office come on the Box office slide."),
     "Genres & content": (genres_content,
                          "Genres tab: point at Action vs. Comedy, and let the room add a genre to the picker. MPAA tab: "
                          "PG-13 didn't exist before mid-1984. Languages: say it plainly, our findings are about "
                          "well-known English-language films."),
     "Critics & awards": (critics_awards,
-                         "Tab 1: r ≈ 0.74. Tab 2 is the key moment: show raw points first (everything blue), then "
-                         "flip to percentile ranks and watch Horror swing to the critics' side, then slide to the "
-                         "2020s. End on Oscar revenue at the same budget level."),
-    "Money": (money_slide,
-              "Start on budget vs. box office (search for a film the audience names). The 'What predicts it?' tab "
-              "is the surprise: ratings don't move box office. Worldwide figures are 2000–2025 only."),
-    "Now showing": (now_showing,
-                    "Pick today's date. Note how many bars are gold (under a month old) or cream (not out yet)."),
-    "Why movies trend": (why_trend,
-                         "This is the answer slide. Timing tab first, then staying power. The quality tab shows "
-                         "ρ ≈ 0 for rating."),
+                         f"Tab 1: r = {CR['r']:.2f}. Tab 2 is the key moment: show raw points first (everything blue), "
+                         f"then flip to percentile ranks and watch {CR['critic_genres'][0]} swing to the critics' side, "
+                         f"then slide to the {CR['last_decade']}s. End on Oscars by genre."),
+    "Box office": (box_office,
+                   "Start on budget vs. box office (highlight a film the audience names; only 2000+ films are listed). "
+                   "The 'What predicts it?' tab is the surprise: ratings don't move box office. Worldwide figures are "
+                   "2000+ only."),
+    "What's trending": (trending_now,
+                        "Read the three numbers first, then the genre chart (bars past the diamonds trend more than "
+                        "usual). Ask the room for a film to search."),
     "Takeaways": (takeaways,
-                  "Recap in three cards. End on next steps: schedule the DAG daily to get months of trending data."),
+                  "Recap in three cards. End on next steps: schedule the DAG daily to keep the trending list fresh."),
     "Look up a movie": (lookup,
                         "Invite the audience to suggest titles."),
 }
@@ -775,11 +754,10 @@ with st.sidebar:
     st.radio("Reels", NAMES, key="slide", format_func=reel_label)
     st.divider()
     notes_on = st.toggle("Presenter notes", value=False)
-    st.caption(f"Data: {len(movies):,} movies · snapshots {SNAP_DAYS[0]} to {SNAP_DAYS[-1]}")
-    st.caption("Analysis: movie_trends_eda.ipynb")
+    st.caption(f"Data: {len(all_movies):,} movies · trending list from {TODAY}")
 
-st.markdown('<div class="marquee"><h1>What Makes a Movie Trend?</h1>'
-            '<p>Now Showing &middot; TMDb + OMDb &middot; MLDS 400</p></div>', unsafe_allow_html=True)
+st.markdown('<div class="marquee"><h1>Movies Over the Years</h1>'
+            '<p>1980 to Today &middot; TMDb + OMDb &middot; MLDS 400</p></div>', unsafe_allow_html=True)
 
 idx = NAMES.index(st.session_state.slide)
 st.progress((idx + 1) / len(NAMES), text=f"{reel_label(NAMES[idx])}  ·  {idx + 1} / {len(NAMES)}")

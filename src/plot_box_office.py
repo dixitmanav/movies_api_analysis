@@ -77,6 +77,17 @@ def filter_movies(movies, years=None, genres=None):
     return df
 
 
+def budget_chart_films(movies):
+    """The films plot_budget_vs_box_office() draws: verified worldwide box office (2000-2025) and a budget."""
+    return worldwide_box_office_films(movies).dropna(subset=["budget_usd"])
+
+
+def factor_chart_films(movies, factor, market="worldwide"):
+    """The films plot_vs_box_office() draws for `factor` and `market`: box office for that market and a
+    value for the factor."""
+    return BOX_OFFICE[market]["films"](movies).dropna(subset=[factor])
+
+
 def film_options(movies):
     """{"Title (Year)": tmdb_id} for every film, sorted by title, for a searchable film picker."""
     labels = movies["title"] + " (" + movies["year"].astype(str) + ")"
@@ -164,7 +175,7 @@ def highlight_film(fig, df, x, y, tmdb_id):
 def plot_budget_vs_box_office(movies, highlight=None, label_top=3):
     """Scatter of budget vs. worldwide box office (one dot per film) with break-even and 2.5x lines.
     The top `label_top` films by box office are labeled; `highlight` (a tmdb_id) marks a chosen film."""
-    df = worldwide_box_office_films(movies).dropna(subset=["budget_usd"]).copy()
+    df = budget_chart_films(movies).copy()
     if len(df) < MIN_CHART_FILMS:
         return too_few(movies)
     df["label"] = df["title"] + " (" + df["year"].astype(str) + ")"
@@ -292,7 +303,7 @@ def plot_vs_box_office(movies, factor, market="worldwide", highlight=None, label
     or US), with the median box office per band. `highlight` (a tmdb_id) marks a chosen film."""
     col, spec, rev = factor, FACTORS[factor], BOX_OFFICE[market]
     y = rev["col"]
-    df = rev["films"](movies).dropna(subset=[col]).copy()
+    df = factor_chart_films(movies, col, market).copy()
     if len(df) < MIN_CHART_FILMS:
         return too_few(movies, market)
     df["label"] = df["title"] + " (" + df["year"].astype(str) + ")"
@@ -627,3 +638,61 @@ def plot_release_months(movies, metric="box_office"):
         title=dict(text=f"{title}<br><sup>{subtitle}{sample}</sup>"),
     )
     return fig
+
+
+# ---------------------------------------------------------------------------
+# Numbers for the dashboard's takeaways (recomputed from the data on every run)
+# ---------------------------------------------------------------------------
+
+def box_office_facts(movies):
+    """The numbers behind the box office takeaways, computed from `movies` (the full history sample)."""
+    budget_films = budget_chart_films(movies)
+    worldwide = worldwide_box_office_films(movies)
+    us = us_box_office_films(movies)
+    corr = {}
+    for name, col in PREDICTORS.items():
+        pair = worldwide.dropna(subset=[col])
+        corr[name] = spearman(pair[col], pair["revenue_usd"])
+    roi_genre, _, _ = roi_by(movies, "genre")
+    roi_rating, _, _ = roi_by(movies, "rating_group")
+    budgets = movies.groupby("year")["budget_usd"].median()
+    us_by_year = us.groupby("year")["box_office_usd"].median()
+    share = (worldwide["box_office_usd"] / worldwide["revenue_usd"]).groupby(worldwide["year"]).median()
+    months = us.groupby(us["release_date"].dt.month)["box_office_usd"].median()
+    first = int(budgets.index.min())
+    after_2000 = budgets[budgets.index > 2000]
+    pick = lambda s, how: (s.idxmax(), s.max()) if how == "max" else (s.idxmin(), s.min())   # noqa: E731
+    return dict(
+        ww_span=f"{int(worldwide['year'].min())}–{int(worldwide['year'].max())}",
+        us_span=f"{int(us['year'].min())}–{int(us['year'].max())}",
+        broke_even=(budget_films["roi"] > 1).mean(),
+        hit_2_5x=(budget_films["roi"] >= 2.5).mean(),
+        corr=corr,
+        roi_top=tuple(roi_genre.loc[roi_genre["median"].idxmax(), ["group", "median"]]),
+        roi_bottom=tuple(roi_genre.loc[roi_genre["median"].idxmin(), ["group", "median"]]),
+        rating_top=tuple(roi_rating.loc[roi_rating["median"].idxmax(), ["group", "median"]]),
+        budget_first=(first, budgets[first]),
+        budget_2000=budgets.get(2000),
+        budget_after_2000=after_2000.median() if len(after_2000) else None,
+        us_2019=us_by_year.get(2019),
+        us_2020=us_by_year.get(2020),
+        share_first=(int(share.index.min()), share.iloc[0]),
+        share_low=tuple(pick(share, "min")),
+        month_best=(MONTHS[int(months.idxmax()) - 1], months.max()),
+        month_worst=(MONTHS[int(months.idxmin()) - 1], months.min()),
+    )
+
+
+def blockbuster_facts(movies, market="worldwide", threshold=WORLDWIDE_BLOCKBUSTER):
+    """Shares behind the blockbuster takeaway for one market and cutoff: unfavorable reviews (Metascore
+    under 40) and IMDb 8+ among blockbusters vs. non-blockbusters."""
+    out = {}
+    for factor in ("metascore", "imdb_rating"):
+        _, df = rating_mix(movies, factor, market, threshold)
+        hits, other = df[df["blockbuster"]], df[~df["blockbuster"]]
+        if factor == "metascore":
+            out.update(panned_hits=(hits[factor] < 40).mean(), panned_other=(other[factor] < 40).mean())
+        else:
+            out.update(top_hits=(hits[factor] >= 8).mean(), top_other=(other[factor] >= 8).mean())
+        out["hits"] = len(hits)
+    return out

@@ -11,8 +11,6 @@ the same figure works in the dashboard, in a notebook or saved as a file.
         plot_biggest_score_gaps(movies)             films with the largest gaps either way (decade slider)
     S3  plot_oscars_by_genre(genres)                % / number of each genre's films with an Oscar nod, per decade
         plot_oscar_genre_mix(genres)                genre mix of Oscar-nominated films, pie (decade slider)
-    S8  plot_revenue_by_oscar_status(movies)        revenue by Oscar record: no Oscar / nominated / won
-        plot_revenue_by_budget_and_oscars(movies)   median revenue by Oscar record within each budget level
 
 Run it to save every chart as an interactive HTML file (from the repo's root folder):
     python src/plot_critics_audiences.py                     # writes to plots/critics_audiences/
@@ -21,10 +19,8 @@ Run it to save every chart as an interactive HTML file (from the repo's root fol
 Data notes:
   - Ratings are as of Nov 2026 (they change over time).
   - The sample is the 125 most-voted films of each year, 1980-2025: well-known films, mostly in English.
-  - Missing scores and revenue are not filled in; each chart uses the films that have the
-    columns it needs and shows n.
-  - Revenue is lifetime worldwide theatrical box office in nominal USD, one total with no
-    dates, so the S8 charts show an association, not the effect of winning an Oscar.
+  - Missing scores are not filled in; each chart uses the films that have the columns it
+    needs and shows n.
 """
 
 import argparse
@@ -44,12 +40,6 @@ SMALL_COLOR = "#C8C8C8"       # bars based on too few films
 ALL_COLOR = "#333333"         # the "All genres" bar
 MIN_FILMS = 20                # genre-decade bars with fewer scored films are greyed out
 DROP_GENRES = ["TV Movie", "Documentary"]   # too few films to split by decade
-
-OSCAR_GROUPS = ["No Oscar mention", "Nominated, no win", "Won an Oscar"]
-OSCAR_COLORS = {"No Oscar mention": NEUTRAL_COLOR, "Nominated, no win": "#E8B931",
-                "Won an Oscar": CRITIC_COLOR}
-BUDGET_BANDS = [0, 20e6, 50e6, 100e6, np.inf]
-BUDGET_LABELS = ["Under $20M", "$20–50M", "$50–100M", "$100M+"]
 
 OUT_DIR = Path(__file__).resolve().parent.parent / "plots" / "critics_audiences"   # repo/plots/...
 
@@ -94,25 +84,6 @@ def add_score_gap(df):
     films["gap_percentile"] = films["critic_pct"] - films["audience_pct"]
     df = df.merge(films[["tmdb_id", "critic_pct", "audience_pct", "gap_percentile"]], on="tmdb_id")
     df["gap_points"] = df["metascore"] - df["imdb_rating"] * 10
-    return df
-
-
-def oscar_group(df):
-    """Each film's Oscar record: No Oscar mention, Nominated (no win) or Won an Oscar."""
-    conditions = [df["oscar_wins"] >= 1, df["oscar_nominated"]]
-    groups = ["Won an Oscar", "Nominated, no win"]           # first matching condition wins
-    return pd.Series(np.select(conditions, groups, default="No Oscar mention"), index=df.index)
-
-
-def _revenue_frame(movies):
-    """Films with a real worldwide revenue figure, labeled with their Oscar group.
-
-    Leaves out films whose 'worldwide' revenue is really the US total (common before 2000).
-    """
-    df = movies.dropna(subset=["revenue_usd"])
-    df = df[~df["revenue_is_us_only"]].copy()
-    df["oscars"] = oscar_group(df)
-    df["film"] = _label(df)
     return df
 
 
@@ -359,72 +330,46 @@ def plot_oscar_genre_mix(genres, top_n=7):
     return fig
 
 
-# ---------------------------------------------------------------- S8
-def plot_revenue_by_oscar_status(movies):
-    """S8: worldwide revenue by Oscar record (box plots on a log axis, medians in the labels).
+# ---------------------------------------------------------------- numbers for the dashboard's takeaways
+def critics_facts(movies, genres):
+    """The numbers behind the Critics & awards takeaways."""
+    scored = movies.dropna(subset=["imdb_rating", "metascore"])
+    gaps = add_score_gap(genres)
+    films = gaps.drop_duplicates("tmdb_id")
+    by_genre = gaps[~gaps["genre_name"].isin(DROP_GENRES)].groupby("genre_name").agg(
+        percentile=("gap_percentile", "median"), points=("gap_points", "median"), n=("tmdb_id", "size"))
+    by_genre = by_genre[by_genre["n"] >= MIN_FILMS]
+    by_decade = films.groupby("decade")["gap_percentile"].median()
+    last = by_decade.index.max()
+    single = add_score_gap(movies)
+    single["film"] = _label(single)
+    critic_top = single.nlargest(3, "gap_points")
+    audience_top = single.nsmallest(3, "gap_points")
 
-    Groups: no Oscar mention, nominated without a win, won an Oscar. Leaves out films whose
-    'worldwide' revenue is really the US total (common before 2000). Revenue is lifetime
-    theatrical box office in nominal US dollars, a single total that mixes money earned
-    before and after the nominations, so the chart shows an association, not the effect
-    of winning.
-    """
-    df = _revenue_frame(movies)
-    med = df.groupby("oscars")["revenue_usd"].median()
-    n = df["oscars"].value_counts()
-
-    fig = px.box(df, x="oscars", y="revenue_usd", color="oscars", log_y=True, points=False,
-                 category_orders={"oscars": OSCAR_GROUPS}, color_discrete_map=OSCAR_COLORS,
-                 labels={"oscars": "", "revenue_usd": "Worldwide revenue (USD, log scale)"},
-                 title="Worldwide revenue by Oscar record (nominal USD)",
-                 template=TEMPLATE, height=500)
-    fig.update_layout(showlegend=False)
-    fig.update_yaxes(tickprefix="$")
-    fig.update_xaxes(ticktext=[f"<b>{g}</b><br>median ${med[g]/1e6:,.0f}M · n = {n[g]:,}" for g in OSCAR_GROUPS],
-                     tickvals=OSCAR_GROUPS)
-    return fig
-
-
-def plot_revenue_by_budget_and_oscars(movies):
-    """S8: median revenue by Oscar record within each budget level (dot plot, log axis).
-
-    Comparing films with similar budgets shows the Oscar premium isn't just bigger
-    budgets: winners earn more than films that cost about the same. Labels give each
-    group's median as a multiple of the no-Oscar median in the same budget level; hover
-    shows n.
-    """
-    df = _revenue_frame(movies).dropna(subset=["budget_usd"])
-    df["budget_level"] = pd.cut(df["budget_usd"], BUDGET_BANDS, labels=BUDGET_LABELS, right=False)
-    stats = (df.groupby(["budget_level", "oscars"], observed=True)["revenue_usd"]
-               .agg(["median", "size"]).reset_index())
-    base = stats[stats["oscars"] == OSCAR_GROUPS[0]].set_index("budget_level")["median"]
-    stats["multiple"] = stats["median"] / stats["budget_level"].map(base).astype(float)
-
-    fig = go.Figure()
-    for level in BUDGET_LABELS:                                 # grey line spanning each row
-        row = stats[stats["budget_level"] == level]
-        fig.add_trace(go.Scatter(x=[row["median"].min(), row["median"].max()], y=[level, level], mode="lines",
-                                 line=dict(color="#DDDDDD", width=6), showlegend=False, hoverinfo="skip"))
-    positions = {"No Oscar mention": "bottom center", "Nominated, no win": "bottom center",
-                 "Won an Oscar": "top center"}
-    for g in OSCAR_GROUPS:
-        s = stats[stats["oscars"] == g]
-        text = ["" if g == OSCAR_GROUPS[0] else f"{m:.1f}×" for m in s["multiple"]]
-        fig.add_trace(go.Scatter(
-            x=s["median"], y=s["budget_level"], mode="markers+text", name=g,
-            text=text, textposition=positions[g], textfont=dict(size=12, color=OSCAR_COLORS[g]),
-            marker=dict(size=15, color=OSCAR_COLORS[g], line=dict(width=1, color="white")),
-            customdata=np.column_stack([s["size"], s["multiple"]]),
-            hovertemplate=f"<b>{g}</b>, %{{y}} budget<br>median revenue $%{{x:,.0f}}<br>"
-                          "%{customdata[1]:.1f}× the no-Oscar median<br>n = %{customdata[0]:.0f} films<extra></extra>"))
-    fig.update_layout(
-        title="At every budget level, Oscar winners out-earn films that cost the same",
-        template=TEMPLATE, height=480, legend=dict(orientation="h", y=1.1, x=0),
-        xaxis=dict(title="Median worldwide revenue (USD, log scale)", type="log",
-                   tickvals=[1e7, 3e7, 1e8, 3e8, 1e9], ticktext=["$10M", "$30M", "$100M", "$300M", "$1B"]),
-        yaxis=dict(title="Budget", categoryorder="array", categoryarray=BUDGET_LABELS),
+    nominated = genres.groupby(["genre_name", "decade"]).agg(films=("tmdb_id", "size"), nom=("oscar_nominated", "sum"))
+    nominated = nominated[nominated.groupby("genre_name")["films"].transform("sum") >= 50]
+    share = (nominated["nom"] / nominated["films"]).where(nominated["films"] >= MIN_FILMS).unstack()   # skip tiny cells
+    overall = (nominated.groupby("genre_name")["nom"].sum() / nominated.groupby("genre_name")["films"].sum())
+    first_d, last_d = share.columns.min(), share.columns.max()
+    change = (share[last_d] - share[first_d]).dropna()
+    mix = genres[genres["oscar_nominated"]]["genre_name"].value_counts()
+    return dict(
+        r=scored["imdb_rating"].corr(scored["metascore"]),
+        above_line=(scored["metascore"] > scored["imdb_rating"] * 10).mean(),
+        offset=(scored["imdb_rating"] * 10 - scored["metascore"]).median(),
+        audience_side_points=(by_genre["points"] < 0).mean(),
+        critic_genres=by_genre["percentile"].sort_values(ascending=False).index[:3].tolist(),
+        audience_genres=by_genre["percentile"].sort_values().index[:3].tolist(),
+        decade_gap=by_decade.to_dict(), last_decade=int(last),
+        earlier_max=by_decade.drop(last).abs().max() if len(by_decade) > 1 else None,
+        critic_films=critic_top[["film", "imdb_rating", "metascore"]].values.tolist(),
+        audience_films=audience_top[["film", "imdb_rating", "metascore"]].values.tolist(),
+        oscar_top=[(g, overall[g]) for g in overall.sort_values(ascending=False).index[:2]],
+        oscar_riser=(change.idxmax(), share.loc[change.idxmax(), first_d], share.loc[change.idxmax(), last_d]),
+        oscar_faller=(change.idxmin(), share.loc[change.idxmin(), first_d], share.loc[change.idxmin(), last_d]),
+        oscar_decades=(int(first_d), int(last_d)),
+        oscar_most_common=mix.index[0] if len(mix) else None,
     )
-    return fig
 
 
 # ---------------------------------------------------------------- run as a script
@@ -438,8 +383,6 @@ def make_all_figures(movies, genres):
         "s2_biggest_score_gaps": plot_biggest_score_gaps(movies),
         "s3_oscars_by_genre": plot_oscars_by_genre(genres),
         "s3_oscar_genre_mix": plot_oscar_genre_mix(genres),
-        "s8_revenue_by_oscar_status": plot_revenue_by_oscar_status(movies),
-        "s8_revenue_by_budget_and_oscars": plot_revenue_by_budget_and_oscars(movies),
     }
 
 
