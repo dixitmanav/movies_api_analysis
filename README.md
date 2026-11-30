@@ -2,7 +2,7 @@
 
 MLDS 400 (Topics in Data Engineering) final project, Northwestern University, Fall 2026.
 
-A pipeline that pulls movies from **TMDb** (today's trending and now-playing lists, plus the most-voted movies of every year since 1980), adds critic and audience ratings from **OMDb**, cleans and checks the data, and stores it in a SQLite database. An Airflow DAG runs every step in order and logs each run.
+A pipeline that pulls movies from **TMDb** (today's trending and now-playing lists, plus the most-voted movies of every year since 1980), adds critic and audience ratings from **OMDb**, cleans and checks the data, and stores it in a SQLite database. An Airflow DAG runs every step in order and logs each run, and a Streamlit dashboard presents what we found (see [Running the dashboard](#running-the-dashboard)).
 
 ## Data sources
 
@@ -86,7 +86,7 @@ Use this if you don't want Docker. You need Python 3.10, 3.11 or 3.12 (the pinne
 ```bash
 conda create -n movies python=3.11
 conda activate movies
-pip install -r requirements.txt jupyter
+pip install -r requirements.txt
 ```
 
 Then, from the repo folder, run the same steps the DAG runs, in this order:
@@ -99,16 +99,32 @@ python src/quality_checks.py
 python src/log_run.py
 ```
 
-For a quick run that skips the history step, use `python src/build_database.py --skip-history`. You also need this setup to open the notebooks or query `data/movies.db` from Python, even if you run the pipeline with Airflow.
+For a quick run that skips the history step, use `python src/build_database.py --skip-history`. You also need this setup for the dashboard or for querying `data/movies.db` from Python, even if you run the pipeline with Airflow.
 
 ## Running the dashboard
 
-After the pipeline has built `data/movies.db`, run from the repo folder:
+The dashboard (`src/app.py`) is an interactive Streamlit presentation of our findings, one slide per topic. It needs the Option B Python setup above (Python 3.10–3.12), even if you ran the pipeline with Airflow, and a `data/movies.db` that the pipeline has built and cleaned. From the repo folder:
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt   # includes Streamlit
 streamlit run src/app.py
 ```
+
+It opens in your browser. Move through the slides with the sidebar or the Prev / Next buttons, and turn on **Presenter notes** in the sidebar for talking points. To stop it, press Ctrl+C in the terminal.
+
+The dashboard only reads the clean tables, so it always shows the latest pipeline run: the trending slide uses the most recent trending list, and every number in the takeaways is recomputed from the database. Rerun the pipeline and reload the page to update it. If you change a `plot_*.py` file while it's running, stop and restart Streamlit so it picks up the change.
+
+| Slide | What it shows | Chart functions |
+| --- | --- | --- |
+| Opening | The questions, the data and the pipeline | |
+| The data | How complete each field is; why worldwide box office starts in 2000 | `plot_overview.py` |
+| How films changed | Runtime, IMDb rating, Metascore and non-English share by year, for any genre | `plot_overview.py` |
+| Genres & content | Genres, MPAA ratings, languages and runtime by genre | `plot_genres_content.py` |
+| Critics & awards | Critics vs. audiences, where they disagree, Oscars by genre | `plot_critics_audiences.py` |
+| Box office | Budget vs. box office, what predicts it, blockbusters, return on investment, budgets over time, US share and release months | `plot_box_office.py` |
+| What's trending | Today's trending list: headline numbers, genres vs. 1980–2025 films, top 10, and a search for any film | `plot_trending.py` |
+| Takeaways | A recap of each section | all of the above |
+| Look up a movie | Any film's ratings, budget, box office, and whether it's trending or in theaters today | `plot_overview.py` |
 
 ## What each step does
 
@@ -216,15 +232,18 @@ After about 6 daily runs, every movie has been checked on OMDb. Two things won't
 
 ```
 movies_api_analysis/
-├── src/                     # the pipeline scripts, in the order they run
+├── src/                     # the pipeline scripts (in the order they run), then the dashboard
 │   ├── build_database.py    # pulls both APIs into data/movies.db (today's lists + 1980-2025 history)
 │   ├── clean_snapshots.py   # builds daily_snapshots_clean from daily_snapshots
 │   ├── clean_movies.py      # builds movies_clean and movie_genres_clean for analysis
 │   ├── quality_checks.py    # data checks, run after the cleaning scripts
 │   ├── log_run.py           # logs each run to the pipeline_runs table
-│   ├── plot_critics_audiences.py   # charts: critics vs. audiences, Oscars by genre, Oscar revenue
-│   ├── plot_box_office.py   # charts: budget vs. box office, what predicts it, ROI, US share, release months
+│   ├── load_clean_data.py   # loads the clean tables into pandas for the charts and the dashboard
+│   ├── plot_overview.py     # charts: data completeness, how films changed, single-film lookup
 │   ├── plot_genres_content.py   # charts: genres, MPAA ratings, languages, runtime by genre
+│   ├── plot_critics_audiences.py   # charts: critics vs. audiences, biggest disagreements, Oscars by genre
+│   ├── plot_box_office.py   # charts: budget vs. box office, what predicts it, blockbusters, ROI, US share, release months
+│   ├── plot_trending.py     # charts: today's trending list, genres vs. history, top 10, film search
 │   └── app.py               # Streamlit dashboard presenting the findings, one slide per topic
 ├── data/
 │   └── movies.db            # the SQLite database, created by build_database.py (not committed)
@@ -232,9 +251,8 @@ movies_api_analysis/
 │   ├── dags/                # the movies_pipeline DAG and its helper functions
 │   ├── Dockerfile           # Airflow 2.9.3 image with our packages
 │   └── requirements.txt     # pinned packages for the Airflow image
-├── eda.ipynb                # exploratory analysis
 ├── docker-compose.yml       # runs Airflow (Option A)
-├── requirements.txt         # pinned packages for running the scripts yourself (Option B)
+├── requirements.txt         # pinned packages for running the scripts yourself (Option B) and the dashboard
 ├── .env.example             # template for your API keys
 ├── .env                     # your real keys (not committed)
 ├── .gitignore

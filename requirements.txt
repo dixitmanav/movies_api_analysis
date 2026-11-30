@@ -1,7 +1,9 @@
 # For running the scripts on your own machine (outside Docker).
-# Same pinned versions as airflow/requirements.txt, plus the charting packages
+# Same pinned versions as airflow/requirements.txt, plus the charting and dashboard packages
 requests==2.31.0
 pandas==2.1.4
 numpy==1.26.4
 python-dotenv==1.0.1
 plotly==7.1.0
+streamlit==1.65.0
+pyarrow==18.1.0

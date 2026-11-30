@@ -27,6 +27,7 @@ Data notes:
 import argparse
 from pathlib import Path
 
+import pandas as pd
 import plotly.express as px
 
 TEMPLATE = "plotly_white"
@@ -108,13 +109,21 @@ def plot_top_genre_shares(genres, top_n=5, genre_list=None):
     share["decade_films"] = share["decade"].map(per_decade)
     share["share"] = share["films"] / share["decade_films"] * 100
     share["decade_label"] = _decade_label(share["decade"])
+    change = genre_share_change(genres, genre_list)
+    riser, faller = change["change"].idxmax(), change["change"].idxmin()
+    if change.loc[riser, "change"] > 0 and change.loc[faller, "change"] < 0:
+        headline = f"{riser} rose and {faller} fell"
+    elif change.loc[riser, "change"] > 0:
+        headline = f"{riser} rose the most"
+    else:
+        headline = f"{faller} fell the most"
 
     fig = px.line(share, x="decade_label", y="share", color="genre_name", markers=True,
                   category_orders={"genre_name": genre_list, "decade_label": sorted(share["decade_label"].unique())},
                   hover_data={"films": True, "decade_films": True, "share": ":.1f", "decade_label": False},
                   labels={"decade_label": "Release decade", "share": "% of the decade's films",
                           "genre_name": "Genre", "films": "Films in genre", "decade_films": "Films in decade"},
-                  title="Action rose and Comedy fell: top genres' share of films by decade",
+                  title=f"{headline}: genres' share of films by decade",
                   template=TEMPLATE, height=450)
     fig.update_yaxes(ticksuffix="%", rangemode="tozero")
     return fig
@@ -134,13 +143,16 @@ def plot_mpaa_shares(movies):
     counts = df.groupby(["decade_label", "rating"]).size().reset_index(name="films")
     counts["share"] = counts["films"] / counts.groupby("decade_label")["films"].transform("sum") * 100
     n = df["decade_label"].value_counts().sort_index()
+    mpaa = mpaa_share_change(movies)
+    gainer = mpaa["change"].idxmax()
 
     fig = px.bar(counts, x="decade_label", y="share", color="rating",
                  category_orders={"rating": MPAA_ORDER}, color_discrete_map=MPAA_COLORS,
                  hover_data={"films": True, "share": ":.1f", "decade_label": False},
                  labels={"decade_label": "Release decade", "share": "% of the decade's films",
                          "rating": "MPAA rating", "films": "Films"},
-                 title=f"PG-13 took over from PG: MPAA rating mix by decade (n = {len(df):,} films)",
+                 title=f"{gainer} grew the most ({mpaa.loc[gainer, 'first']:.0%} to {mpaa.loc[gainer, 'last']:.0%}): "
+                       f"MPAA rating mix by decade (n = {len(df):,} films)",
                  template=TEMPLATE, height=480)
     fig.update_yaxes(ticksuffix="%", range=[0, 100])
     fig.update_xaxes(ticktext=[f"{d}<br>n = {n[d]:,}" for d in n.index], tickvals=list(n.index))
@@ -184,17 +196,71 @@ def plot_runtime_by_genre(genres):
     """
     df = genres.dropna(subset=["runtime_min"]).copy()
     df["film"] = _label(df)
-    order = df.groupby("genre_name")["runtime_min"].median().sort_values().index.tolist()
+    medians = df.groupby("genre_name")["runtime_min"].median().sort_values()
+    order = medians.index.tolist()
     n = df["genre_name"].value_counts()
 
     fig = px.box(df, x="runtime_min", y="genre_name", category_orders={"genre_name": order[::-1]},
                  hover_name="film", color_discrete_sequence=[MAIN_COLOR],
                  labels={"runtime_min": "Runtime (minutes)", "genre_name": ""},
-                 title="History and War run longest, Animation shortest (runtime by genre)",
+                 title=f"{order[-1]} and {order[-2]} run longest, {order[0]} shortest (runtime by genre)",
                  template=TEMPLATE, height=680)
     fig.update_yaxes(ticktext=[f"{g} (n = {n[g]:,})" for g in order], tickvals=order)
     fig.update_xaxes(range=RUNTIME_RANGE)
     return fig
+
+
+# ---------------------------------------------------------------- numbers for the dashboard's takeaways
+def genre_share_change(genres, genre_list=None, top_n=5):
+    """Each genre's share of the first and last decade's films, and the change (shares as 0-1).
+    Uses the top_n genres by film count unless genre_list is given."""
+    if not genre_list:
+        genre_list = genres["genre_name"].value_counts().head(top_n).index.tolist()
+    per_decade = genres.groupby("decade")["tmdb_id"].nunique()
+    first, last = per_decade.index.min(), per_decade.index.max()
+    films = genres[genres["genre_name"].isin(genre_list)].groupby(["genre_name", "decade"])["tmdb_id"].nunique()
+    share = films.unstack().div(per_decade, axis=1)
+    out = pd.DataFrame({"first": share[first], "last": share[last]}).fillna(0)
+    out["change"] = out["last"] - out["first"]
+    out.attrs.update(first=int(first), last=int(last))
+    return out
+
+
+def mpaa_share_change(movies):
+    """Each MPAA group's share of the first and last decade's films, and the change (shares as 0-1)."""
+    df = movies.assign(rating=movies["rating_group"].replace(MPAA_MERGE))
+    share = pd.crosstab(df["rating"], df["decade"], normalize="columns")
+    first, last = share.columns.min(), share.columns.max()
+    out = pd.DataFrame({"first": share[first], "last": share[last], "overall": df["rating"].value_counts(normalize=True)})
+    out = out.fillna(0)
+    out["change"] = out["last"] - out["first"]
+    out.attrs.update(first=int(first), last=int(last))
+    return out
+
+
+def genres_content_facts(movies, genres):
+    """The numbers behind the Genres & content takeaways."""
+    shares = genre_share_change(genres)
+    mpaa = mpaa_share_change(movies)
+    runtime = genres.dropna(subset=["runtime_min"]).groupby("genre_name")["runtime_min"].median().sort_values()
+    langs = movies["original_language"].value_counts(normalize=True)
+    biggest = genres["genre_name"].value_counts().head(2).index.tolist()
+    return dict(
+        first=shares.attrs["first"], last=shares.attrs["last"], biggest=biggest,
+        riser=(shares["change"].idxmax(), shares["change"].max(), shares["first"].loc[shares["change"].idxmax()],
+               shares["last"].loc[shares["change"].idxmax()]),
+        faller=(shares["change"].idxmin(), shares["change"].min(), shares["first"].loc[shares["change"].idxmin()],
+                shares["last"].loc[shares["change"].idxmin()]),
+        mpaa_gainer=(mpaa["change"].idxmax(), mpaa.loc[mpaa["change"].idxmax(), "first"],
+                     mpaa.loc[mpaa["change"].idxmax(), "last"]),
+        mpaa_loser=(mpaa["change"].idxmin(), mpaa.loc[mpaa["change"].idxmin(), "first"],
+                    mpaa.loc[mpaa["change"].idxmin(), "last"]),
+        mpaa_biggest=mpaa["overall"].idxmax(),
+        tv_last=mpaa["last"].get("TV", 0),
+        english=langs.get("en", 0),
+        runtime_longest=list(runtime.index[::-1][:3]), runtime_longest_min=list(runtime.values[::-1][:3]),
+        runtime_shortest=(runtime.index[0], runtime.iloc[0]),
+    )
 
 
 # ---------------------------------------------------------------- run as a script

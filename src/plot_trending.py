@@ -55,12 +55,22 @@ def trending_summary(snapshots, all_movies, top=10):
     }
 
 
+def genres_above_usual(snapshots, all_movies, n=3):
+    """The `n` genres whose share of today's trending films is furthest above their share of all
+    1980-2025 films, e.g. ["Fantasy", "Adventure", "Animation"]."""
+    today = latest_trending(snapshots, all_movies)
+    history = all_movies[all_movies["in_history"] & ~all_movies["is_short"]]
+    gap = (genre_shares(today) - genre_shares(history)).dropna()
+    return gap.nlargest(n).index.tolist()
+
+
 def plot_trending_genres(snapshots, all_movies, genres=None):
     """Bars: share of the latest trending films in each genre, with each genre's share of all
     1980-2025 films as a gray marker for comparison. `genres`: show only these genres."""
     today = latest_trending(snapshots, all_movies)
     day = today["snapshot_date"].max()
     history = all_movies[all_movies["in_history"] & ~all_movies["is_short"]]
+    span = f"{int(history['year'].min())}-{int(history['year'].max())}"
 
     stats = pd.DataFrame({"trending": genre_shares(today), "history": genre_shares(history)}).fillna(0)
     stats = stats[stats["trending"] > 0]
@@ -80,9 +90,9 @@ def plot_trending_genres(snapshots, all_movies, genres=None):
         hovertemplate="%{y}: %{x:.0%} of trending films<extra></extra>",
     ))
     fig.add_trace(go.Scatter(
-        x=stats["history"], y=stats.index, mode="markers", name="All films 1980-2025",
+        x=stats["history"], y=stats.index, mode="markers", name=f"All films {span}",
         marker=dict(symbol="diamond", size=10, color="#555", line=dict(color="white", width=1)),
-        hovertemplate="%{y}: %{x:.0%} of all films 1980-2025<extra></extra>",
+        hovertemplate="%{y}: %{x:.0%} of all films " + span + "<extra></extra>",
     ))
     top, above = stats.iloc[-1], stats["gap"].idxmax()
     fig.update_xaxes(title_text="Share of films with this genre (a film can have several)", tickformat=".0%",
