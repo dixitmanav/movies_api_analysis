@@ -55,6 +55,8 @@ CREAM = "#F4EBD0"
 DIM = "rgba(244,235,208,0.22)"
 INK = "#140708"                                              # near-black, for text on gold
 
+TEAM = ["Manav Dixit", "Ayush Tharval", "Reeja Kurian", "Mehwish Ahmed", "Shivani Kedila"]
+
 st.markdown(f"""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Limelight&family=Bebas+Neue&family=Inter:wght@400;600&display=swap');
@@ -87,6 +89,18 @@ section[data-testid="stSidebar"] h1 {{
     font-family: 'Bebas Neue', sans-serif; letter-spacing: 6px; font-size: 1.1rem; margin: 4px 0 0; color: {CREAM};
 }}
 
+/* opening slide: the title on its own, centered */
+.hero {{ text-align: center; padding: 11vh 10px 9vh; }}
+.hero-kicker {{ font-family: 'Bebas Neue', sans-serif; letter-spacing: 6px; color: {RED}; font-size: 1.3rem;
+               filter: brightness(1.6); }}
+.hero-title {{
+    font-family: 'Limelight', serif; font-size: 4.6rem; line-height: 1.1; color: {GOLD}; margin: 10px 0 18px;
+    text-shadow: 0 0 10px rgba(232,185,49,0.8), 0 0 28px rgba(193,18,31,0.6);
+}}
+.hero-sub {{ color: {CREAM}; font-size: 1.3rem; opacity: 0.9; }}
+.hero-team {{ font-family: 'Bebas Neue', sans-serif; letter-spacing: 3px; color: {GOLD}; font-size: 1.25rem;
+             margin-top: 34px; }}
+
 /* slide header: small kicker, big headline, one-line subtitle */
 .kicker {{ font-family: 'Bebas Neue', sans-serif; letter-spacing: 4px; color: {RED}; font-size: 1.1rem;
           margin-bottom: -6px; filter: brightness(1.6); }}
@@ -101,7 +115,7 @@ section[data-testid="stSidebar"] h1 {{
 }}
 .takeaway b {{ color: {GOLD}; }}
 
-/* cards for the opening and closing slides */
+/* cards for The data and the closing slide */
 .card {{
     background: rgba(20,7,8,0.75); border: 1px solid {GOLD}; border-radius: 12px;
     padding: 16px 18px; height: 100%; color: {CREAM};
@@ -313,37 +327,38 @@ def change_headline():
 # ================================================================ slides
 # ---- slides: one function per slide (see critics_awards() for one built on a plot script)
 def opening():
-    header("MLDS 400 · Topics in Data Engineering · Final project", "Movies over the years",
-           f"The most popular films of {SPAN}, plus today's TMDb trending list, pulled from two APIs into one "
-           "pipeline. Here's what the data says.")
-    c = st.columns(4)
-    c[0].metric("Years covered", SPAN)
-    c[1].metric("Films analyzed", f"{len(history):,}", help="The 125 most-voted TMDb films of each year, features only")
-    c[2].metric("APIs (TMDb + OMDb)", 2)
-    c[3].metric(f"Trending today ({TRENDING['date']:%b %d})", TRENDING["films"], help=f"TMDb's trending list, {TODAY}")
-    st.write("")
-    a, b, d = st.columns(3)
-    a.markdown(card("The questions", "<ul><li>How have popular films changed since 1980?</li>"
-                    "<li>Do critics and audiences agree?</li><li>What drives box office?</li>"
-                    "<li>What's trending right now, and how does it compare?</li></ul>"), unsafe_allow_html=True)
-    b.markdown(card("The data", f"<p><b>TMDb</b>: 125 most-voted films per year ({SPAN}), budgets, worldwide box "
-                    "office, genres, and today's trending &amp; now-playing lists.<br><b>OMDb</b>: IMDb ratings, "
-                    "Metascore, US box office, awards.</p>"), unsafe_allow_html=True)
-    d.markdown(card("The pipeline", "<p>Airflow DAG: check keys → build database → clean snapshots → "
-                    "clean movies → quality checks → log run. Everything lands in SQLite.</p>"),
-               unsafe_allow_html=True)
+    st.markdown('<div class="hero">'
+                '<div class="hero-kicker">MLDS 400 &middot; Final project</div>'
+                '<div class="hero-title">Movies Over the Years</div>'
+                f'<div class="hero-sub">The most popular films of {SPAN}, plus today\'s trending list, '
+                'from two movie APIs</div>'
+                f'<div class="hero-team">{" &middot; ".join(TEAM)}</div>'
+                '</div>', unsafe_allow_html=True)
 
 
 def the_data():
-    header("The data", "Two datasets, one database",
+    header("The data", "Two APIs, two datasets, one database",
            "An even history sample for long-term trends, and TMDb's daily lists for what's hot right now. "
            "They barely overlap.")
-    c = st.columns(4)
-    c[0].metric(f"History sample ({SPAN})", f"{len(history):,}", help="125 most-voted TMDb movies per year, features only")
+    c = st.columns(5)
+    c[0].metric("History sample", f"{len(history):,}", help=f"125 most-voted TMDb movies per year, {SPAN}")
     c[1].metric("Movies on the daily lists", f"{int(all_movies['on_daily_lists'].sum()):,}")
     c[2].metric("In both", int((all_movies["on_daily_lists"] & all_movies["in_history"]).sum()))
-    c[3].metric("Have Metascore", f"{history['metascore'].notna().mean():.0%}",
+    c[3].metric(f"Trending today ({TRENDING['date']:%b %d})", TRENDING["films"])
+    c[4].metric("Have Metascore", f"{history['metascore'].notna().mean():.0%}",
                 help="Share of the history sample with a critic score")
+
+    st.write("")
+    a, b = st.columns(2)
+    a.markdown(card("TMDb", f"<p>The <b>125 most-voted films of each year</b> ({SPAN}), with budget, worldwide box "
+                    "office, genres, runtime and language, plus the <b>daily trending and now-playing lists</b>.</p>"),
+               unsafe_allow_html=True)
+    b.markdown(card("OMDb", f"<p><b>IMDb rating</b> and number of votes (our popularity measure), <b>Metascore</b> "
+                    f"(critics), <b>US box office</b> back to {FIRST}, MPAA rating and awards, for the same films.</p>"),
+               unsafe_allow_html=True)
+    st.write("")
+    st.caption("Joined on the IMDb ID. Built by an Airflow pipeline: check keys → build database → clean snapshots → "
+               "clean movies → quality checks → log run, into SQLite.")
 
     pop = st.radio("Show completeness for", ["History sample", "Trending today"], horizontal=True)
     if pop == "History sample":
@@ -352,7 +367,6 @@ def the_data():
         today_ids = ptr.latest_trending(snapshots, all_movies)["tmdb_id"]
         films, label = all_movies[all_movies["tmdb_id"].isin(today_ids)], f"Trending films, {TODAY}"
     show(pov.plot_field_completeness(films, label), dark=True, key="data_completeness")
-    show(pov.plot_us_only_box_office(history), dark=True, key="data_us_only")
     before, after = pov.us_only_share(history)
     takeaway(f"Every critic comparison uses <b>Metascore</b> ({history['metascore'].notna().mean():.0%} of the history "
              "sample). Trending films are mostly brand-new, too new for ratings or box office, so the trending slide "
@@ -707,11 +721,13 @@ def lookup():
 # sidebar numbers, "Reel N" headings and the Prev / Next buttons all follow it.
 SLIDES = {
     "Opening": (opening,
-                "Introduce the team and the four questions. The pipeline is the data-engineering half; this talk is the "
-                "analysis half. Everything here comes from the clean tables the DAG builds."),
+                "Title slide for anyone running the app on their own. In the talk, Part 1 uses the deck and the app "
+                "starts on The data, so this slide isn't shown."),
     "The data": (the_data,
-                 "Point out that only a handful of movies are in both datasets. Toggle to 'Trending today' to show how "
-                 "empty their ratings are. The second chart explains why worldwide box office starts in 2000."),
+                 "Point at the boxes: only a handful of movies are in both datasets. The two cards say which API gives "
+                 "what. Then point at the takeaway: before 2000, TMDb's 'worldwide' box office is usually just the US "
+                 "total, so worldwide box office charts start in 2000. If there's time, toggle to 'Trending today' to "
+                 "show how empty their ratings are."),
     "How films changed": (how_films_changed,
                           "Start on runtime, then IMDb rating to show it's flat. Ask the room to pick a genre. "
                           "Budgets and box office come on the Box office slide."),
@@ -758,8 +774,9 @@ with st.sidebar:
     notes_on = st.toggle("Presenter notes", value=False)
     st.caption(f"Data: {len(all_movies):,} movies · trending list from {TODAY}")
 
-st.markdown('<div class="marquee"><h1>Movies Over the Years</h1>'
-            '<p>1980 to Today &middot; TMDb + OMDb &middot; MLDS 400</p></div>', unsafe_allow_html=True)
+if NAMES.index(st.session_state.slide) > 0:                 # the opening has its own big title
+    st.markdown('<div class="marquee"><h1>Movies Over the Years</h1>'
+                '<p>1980 to Today &middot; TMDb + OMDb &middot; MLDS 400</p></div>', unsafe_allow_html=True)
 
 idx = NAMES.index(st.session_state.slide)
 st.progress((idx + 1) / len(NAMES), text=f"{reel_label(NAMES[idx])}  ·  {idx + 1} / {len(NAMES)}")
