@@ -493,7 +493,9 @@ def critics_awards():
     with t4:
         view = st.radio("Show", ["Oscar nods by genre and decade", "Genre mix of nominees"], horizontal=True)
         if view.startswith("Oscar nods"):
-            show(pca.plot_oscars_by_genre(genres))                  # buttons switch % of films / number of films
+            measure = st.radio("Count", ["% of the genre's films", "Number of films"], horizontal=True,
+                               key="oscar_measure")
+            show(pca.plot_oscars_by_genre(genres, measure="share" if measure.startswith("%") else "count"))
         else:
             show(pca.plot_oscar_genre_mix(genres))                  # slider steps through decades
         (t1g, t1s), (t2g, t2s) = CR["oscar_top"]
