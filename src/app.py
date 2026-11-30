@@ -42,6 +42,7 @@ from load_clean_data import load_movies, load_movie_genres   # noqa: E402
 # ---- plot scripts: one import line per script
 import plot_critics_audiences as pca                         # noqa: E402  (S1-S3, S8)
 import plot_box_office as pbo                                # noqa: E402  (Money slide)
+import plot_genres_content as pgc                            # noqa: E402  (S4-S7)
 
 st.set_page_config(page_title="What Makes a Movie Trend?", page_icon="🎬", layout="wide")
 
@@ -157,7 +158,8 @@ def style(fig, height=None):
 
 
 # Fixed colors in plot scripts drawn for a white background -> theme colors (keys lower case)
-DARK_SWAP = {"#636efa": GOLD, "black": CREAM, "#b0b7c3": DIM, "#ef553b": RED}
+DARK_SWAP = {"#636efa": GOLD, "black": CREAM, "#b0b7c3": DIM, "#ef553b": RED,
+             "#1f77b4": GOLD}                              # plot_genres_content MAIN_COLOR
 
 
 def dark_colors(fig):
@@ -374,6 +376,37 @@ def over_time():
 def eda_frames():
     """The loader's default sample (1980-2025 feature films), cached for the chart functions."""
     return load_movies(), load_movie_genres()
+
+
+def genres_content():
+    header("Genres & content", "Action rose, Comedy fell, and PG-13 took over",
+           "What the films are: genres, MPAA ratings, languages and runtime. 1980–2025, 125 most-voted films per year.")
+    movies_s, genres_s = eda_frames()
+    t1, t2, t3, t4 = st.tabs(["Genres", "MPAA ratings", "Languages", "Runtime"])
+
+    with t1:
+        show(pgc.plot_genre_counts(genres_s), dark=True, key="genres_chart_counts")
+        top5 = genres_s["genre_name"].value_counts().head(5).index.tolist()
+        pick = st.multiselect("Genres to compare over time", sorted(genres_s["genre_name"].unique()), default=top5,
+                              key="genres_pick")
+        if pick:
+            show(pgc.plot_top_genre_shares(genres_s, genre_list=pick), dark=True, key="genres_chart_shares")
+        takeaway("Drama and Comedy are the biggest genres, but <b>Action grew from 21% to 33%</b> of films while "
+                 "<b>Comedy fell from 41% to 29%</b>. Shares, not counts: the 2020s only cover six years.")
+    with t2:
+        show(pgc.plot_mpaa_shares(movies_s), dark=True, key="genres_chart_mpaa")
+        takeaway("<b>PG-13 went from 10% to 38%</b> of films (it only began in mid-1984) while PG halved. "
+                 "R stays the biggest group, and TV ratings rose to 8% in the 2020s as streaming films joined the list.")
+    with t3:
+        n = st.slider("Languages to show", 5, 15, 10, key="genres_languages")
+        show(pgc.plot_language_counts(movies_s, top_n=n), dark=True, key="genres_chart_languages")
+        takeaway("A caveat more than a finding: <b>86% of the films are in English</b>, because these are the "
+                 "most-voted films on TMDb. Our findings describe well-known, mostly English-language films, not "
+                 "world cinema.")
+    with t4:
+        show(pgc.plot_runtime_by_genre(genres_s), dark=True, key="genres_chart_runtime")
+        takeaway("<b>History</b> (129 min), <b>War</b> (123) and Western (119) run longest; <b>Animation</b> (92) is "
+                 "shortest. For runtime over the years, see the Over time slide.")
 
 
 def critics_awards():
@@ -700,6 +733,10 @@ SLIDES = {
                   "Start on runtime, then budget and revenue (point out the COVID band), then IMDb rating to show "
                   "it's flat. Save the US-only revenue measure as the data-quality punchline. Ask the room to pick "
                   "a genre."),
+    "Genres & content": (genres_content,
+                         "Genres tab: point at Action vs. Comedy, and let the room add a genre to the picker. MPAA tab: "
+                         "PG-13 didn't exist before mid-1984. Languages: say it plainly, our findings are about "
+                         "well-known English-language films."),
     "Critics & awards": (critics_awards,
                          "Tab 1: r ≈ 0.74. Tab 2 is the key moment: show raw points first (everything blue), then "
                          "flip to percentile ranks and watch Horror swing to the critics' side, then slide to the "
