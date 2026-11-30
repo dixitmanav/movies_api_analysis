@@ -240,9 +240,12 @@ def plot_biggest_score_gaps(movies, n=10, method="points"):
 
 
 # ---------------------------------------------------------------- S3
-def plot_oscars_by_genre(genres, min_films=50):
+def plot_oscars_by_genre(genres, min_films=50, measure=None):
     """S3: Oscar-nominated films per genre, one panel per decade, with buttons to switch
     between the share of the genre's films and the number of films.
+
+    measure: None keeps the buttons (for the saved HTML); "share" or "count" draws only
+    that view with no buttons, so a dashboard can use its own toggle.
 
     "Nominated" counts films that won or were nominated for any Oscar, not the number of
     nominations. The share is fair to the 2020s (only 2020-2025, so fewer films); counts
@@ -289,6 +292,11 @@ def plot_oscars_by_genre(genres, min_films=50):
                                    args=[{"x": counts}, {**count_layout, "title.text": count_title}]),
                           ])],
     )
+    if measure is not None:                                       # one view, no buttons
+        restyle, relayout = fig.layout.updatemenus[0].buttons[0 if measure == "share" else 1].args
+        fig.plotly_update(restyle_data=restyle, relayout_data=relayout)
+        fig.layout.updatemenus = ()
+        fig.update_layout(margin=dict(t=100))
     return fig
 
 
