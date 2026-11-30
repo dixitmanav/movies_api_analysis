@@ -224,6 +224,7 @@ movies_api_analysis/
 │   ├── log_run.py           # logs each run to the pipeline_runs table
 │   ├── plot_critics_audiences.py   # charts: critics vs. audiences, Oscars by genre, Oscar revenue
 │   ├── plot_box_office.py   # charts: budget vs. box office, what predicts it, ROI, US share, release months
+│   ├── plot_genres_content.py   # charts: genres, MPAA ratings, languages, runtime by genre
 │   └── app.py               # Streamlit dashboard presenting the findings, one slide per topic
 ├── data/
 │   └── movies.db            # the SQLite database, created by build_database.py (not committed)
