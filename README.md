@@ -116,8 +116,8 @@ The dashboard only reads the clean tables, so it always shows the latest pipelin
 
 | Slide | What it shows | Chart functions |
 | --- | --- | --- |
-| Opening | The questions, the data and the pipeline | |
-| The data | How complete each field is; why worldwide box office starts in 2000 | `plot_overview.py` |
+| Opening | The title, what the project covers, and the team | |
+| The data | The two datasets and how much they overlap, what each API provides, how complete each field is, and why worldwide box office starts in 2000 | `plot_overview.py` |
 | How films changed | Runtime, IMDb rating, Metascore and non-English share by year, for any genre | `plot_overview.py` |
 | Genres & content | Genres, MPAA ratings, languages and runtime by genre | `plot_genres_content.py` |
 | Critics & awards | Critics vs. audiences, where they disagree, Oscars by genre | `plot_critics_audiences.py` |

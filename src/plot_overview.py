@@ -6,7 +6,8 @@ Each function takes DataFrames from load_clean_data.py and returns a Plotly figu
 dict of values, with no Streamlit code; app.py displays them.
 
     plot_field_completeness(films)        share of films with each field filled in
-    plot_us_only_box_office(movies)       share of films whose "worldwide" box office is just the US total
+    us_only_share(movies)                 share of films whose "worldwide" box office is just the US total,
+                                          before 2000 and from 2000 on
     plot_over_time(movies, measure)       runtime, ratings or non-English share per release year
     decade_medians(movies, measure)       the same measure per decade, for a row of numbers
     movie_facts(all_movies, history, snapshots, tmdb_id)   one film's numbers, for the lookup slide
@@ -78,38 +79,6 @@ def us_only_share(movies):
     films = movies[movies["revenue_usd"].notna()]
     return (films.loc[films["year"] < 2000, "revenue_is_us_only"].mean(),
             films.loc[films["year"] >= 2000, "revenue_is_us_only"].mean())
-
-
-def plot_us_only_box_office(movies):
-    """Line: share of each year's films with box office whose TMDb "worldwide" figure is really just the
-    US total (revenue_is_us_only). This is why worldwide box office charts start in 2000."""
-    films = movies[movies["revenue_usd"].notna()]
-    if films.empty:
-        return message_figure("No films with box office to show.")
-    stats = films.groupby("year")["revenue_is_us_only"].agg(share="mean", n="size")
-    years = stats.index.astype(int)
-    fig = go.Figure(go.Scatter(
-        x=years, y=stats["share"], mode="lines+markers", name="US-only 'worldwide' box office",
-        line=dict(color=LOW_COLOR, width=2), marker=dict(size=5), customdata=stats[["n"]],
-        hovertemplate="%{x}: %{y:.0%} of films<br>n = %{customdata[0]} films with box office<extra></extra>",
-    ))
-    if years.min() < 2000 <= years.max():
-        fig.add_vline(x=2000, line_dash="dash", line_color="gray",
-                      annotation_text="Worldwide box office charts start here", annotation_position="top right")
-    before, after = us_only_share(movies)
-    parts = []
-    if not pd.isna(before):
-        parts.append(f"{before:.0%} of films before 2000")
-    if not pd.isna(after):
-        parts.append(f"{after:.0%} from 2000 on")
-    fig.update_xaxes(title_text="Release year", dtick=5)
-    fig.update_yaxes(title_text="Share of films with box office", tickformat=".0%", range=[0, 1])
-    fig.update_layout(
-        template="plotly_white", height=420, font=dict(size=13), showlegend=False,
-        title=dict(text="How often TMDb's 'worldwide' box office is really just the US total"
-                        f"<br><sup>{' vs. '.join(parts)} (n = {len(films):,} films with box office)</sup>"),
-    )
-    return fig
 
 
 # ---------------------------------------------------------------------------
