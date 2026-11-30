@@ -7,7 +7,7 @@ with no Streamlit code, so the same figure works in the dashboard, in a notebook
 as a file.
 
     S4  plot_genre_counts(genres)               films per genre (context: which genres are big enough to trust)
-        plot_top_genre_shares(genres)           top genres' share of each decade's films
+        plot_top_genre_shares(genres)           top genres' share of each decade's films (one color per genre)
     S5  plot_mpaa_shares(movies)                MPAA rating mix by decade (stacked to 100%)
     S6  plot_language_counts(movies)            films by original language (a caveat about the sample)
     S7  plot_runtime_by_genre(genres)           runtime spread per genre
@@ -25,6 +25,7 @@ Data notes:
 """
 
 import argparse
+import colorsys
 from pathlib import Path
 
 import pandas as pd
@@ -68,6 +69,15 @@ def _label(df):
     """Film names as 'title (year)', since titles repeat for remakes."""
     year = df["year"].astype("Int64").astype(str).replace("<NA>", "?")
     return df["title"] + " (" + year + ")"
+
+
+def _genre_colors(names):
+    """One color per name, in order. Hues step around the color wheel by the golden ratio, so
+    names next to each other get clearly different colors for any number of names; brightness
+    is fixed so every line reads on a white or a dark background."""
+    hues = [(0.6 + i * 0.618034) % 1 for i in range(len(names))]
+    return {n: "#{:02x}{:02x}{:02x}".format(*(round(c * 255) for c in colorsys.hls_to_rgb(h, 0.55, 0.75)))
+            for n, h in zip(names, hues)}
 
 
 # ---------------------------------------------------------------- S4
@@ -123,6 +133,7 @@ def plot_top_genre_shares(genres, top_n=5, genre_list=None):
                   hover_data={"films": True, "decade_films": True, "share": ":.1f", "decade_label": False},
                   labels={"decade_label": "Release decade", "share": "% of the decade's films",
                           "genre_name": "Genre", "films": "Films in genre", "decade_films": "Films in decade"},
+                  color_discrete_map=_genre_colors(genres["genre_name"].value_counts().index),  # fixed per genre
                   title=f"{headline}: genres' share of films by decade",
                   template=TEMPLATE, height=450)
     fig.update_yaxes(ticksuffix="%", rangemode="tozero")
